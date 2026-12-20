@@ -1,0 +1,6 @@
+app.new/
+app.new.part/
+app.old/
+app.bad/
+skip.sha
+app/.sha
