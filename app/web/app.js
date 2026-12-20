@@ -35,12 +35,15 @@
     }
     return '';
   }
+  /* 글자 크기: 90% ~ 150%, 10% 단위 */
+  var FZ_MIN = 90, FZ_MAX = 150, FZ_STEP = 10;
+  function clampFz(v) { v = Math.round((Number(v) || 100) / FZ_STEP) * FZ_STEP; return Math.min(FZ_MAX, Math.max(FZ_MIN, v)); }
   function isEnter(e) { return e.key === 'Enter' && !e.isComposing && e.keyCode !== 229; }
 
   var DEFAULTS = {
     v: 1, n: 10,
     groups: [{ id: 'g1', name: '진행 중' }, { id: 'g2', name: '메일 회신 필요' }, { id: 'g3', name: '대기' }],
-    items: [], closed: {}, op: 100, pinned: true, theme: 'light', accent: '#2563EB'
+    items: [], closed: {}, op: 100, pinned: true, theme: 'light', accent: '#2563EB', fz: 100
   };
   function normalize(d) {
     var o = Object.assign({}, DEFAULTS, d && typeof d === 'object' ? d : {});
@@ -53,6 +56,7 @@
     });
     o.op = Math.min(100, Math.max(30, Number(o.op) || 100));
     o.theme = o.theme === 'dark' ? 'dark' : 'light';
+    o.fz = clampFz(o.fz);
     /* 새 id 가 기존 것과 겹치지 않게 */
     var max = Number(o.n) || 0;
     o.groups.concat(o.items).forEach(function (x) { var m = /(\d+)$/.exec(x.id); if (m) max = Math.max(max, Number(m[1])); });
@@ -64,6 +68,7 @@
   var Icon = {
     plus: function (s) { return html`<svg aria-hidden="true" width=${s} height=${s} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>`; },
     pin: html`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 6 3 3H7l3-3z" /><path d="M12 13v7" /></svg>`,
+    sliders: html`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>`,
     minus: html`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 12h12" /></svg>`,
     back: html`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6" /></svg>`,
     trash: html`<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3" /></svg>`,
@@ -79,7 +84,7 @@
       this.tm = {};
       this.prev = {};
       this.state = {
-        groups: d.groups, items: d.items, closed: d.closed, op: d.op, pinned: d.pinned !== false, theme: d.theme, accent: d.accent,
+        groups: d.groups, items: d.items, closed: d.closed, op: d.op, pinned: d.pinned !== false, theme: d.theme, accent: d.accent, fz: d.fz, settings: false,
         openId: null, target: null, draft: '', subDraft: '', dueText: '', subAdding: false, menu: null,
         /* 진행 중인 애니메이션 단계. 1 줄 긋고 대기, 2 접히는 중(완료), 3 줄 걷고 대기, 5 접히는 중(해제), 4 자리 벌어지며 등장, 6 완료 취소 */
         leaving: {}, gLeaving: {}, closing: false, returned: false, opening: false, drag: null, over: null, day: dayKey()
@@ -98,7 +103,7 @@
       this.tm.day = setInterval(function () { var k = dayKey(); if (k !== self.state.day) self.setState({ day: k }); }, 60000);
       this.onKey = function (e) {
         if (e.key !== 'Escape' || e.defaultPrevented) return;
-        if (self.state.menu) self.setState({ menu: null });
+        if (self.state.menu || self.state.settings) self.setState({ menu: null, settings: false });
         else if (self.state.openId && !self.state.subAdding && !self.state.closing) self.closeDetail();
       };
       document.addEventListener('keydown', this.onKey);
@@ -111,7 +116,7 @@
     }
     componentDidUpdate() {
       var st = this.state, ps = this.prev, self = this;
-      this.prev = { target: st.target, menu: st.menu, subAdding: st.subAdding, theme: st.theme, accent: st.accent };
+      this.prev = { target: st.target, menu: st.menu, subAdding: st.subAdding, theme: st.theme, accent: st.accent, fz: st.fz };
       function focus(sel) {
         clearTimeout(self.tm.focus);
         self.tm.focus = setTimeout(function () { var el = document.querySelector(sel); if (el) el.focus(); self.reveal(sel); }, 30);
@@ -119,12 +124,12 @@
       if (st.target && st.target !== ps.target) focus('[data-add-input="' + st.target + '"]');
       if (st.menu && !ps.menu) focus('[data-menu-item]');
       if (st.subAdding && !ps.subAdding) focus('[data-sub-input]');
-      if (st.theme !== ps.theme || st.accent !== ps.accent) this.applyTheme();
+      if (st.theme !== ps.theme || st.accent !== ps.accent || st.fz !== ps.fz) this.applyTheme();
       this.persist();
     }
 
     /* ---------- 저장: 내용이 바뀐 렌더마다 파일에 쓴다 ---------- */
-    refs() { var s = this.state; return [s.groups, s.items, s.closed, s.op, s.pinned, s.theme, s.accent, s.leaving]; }
+    refs() { var s = this.state; return [s.groups, s.items, s.closed, s.op, s.pinned, s.theme, s.accent, s.leaving, s.fz]; }
     persist() {
       var r = this.refs(), last = this.lastRefs;
       if (r.every(function (x, i) { return x === last[i]; })) return;
@@ -135,12 +140,13 @@
         var lv = s.leaving[i.id];
         return lv === 1 || lv === 2 ? Object.assign({}, i, { done: true }) : lv === 3 || lv === 5 ? Object.assign({}, i, { done: false }) : i;
       });
-      Host.save(JSON.stringify({ v: 1, n: this.n, groups: s.groups, items: items, closed: s.closed, op: s.op, pinned: s.pinned, theme: s.theme, accent: s.accent }));
+      Host.save(JSON.stringify({ v: 1, n: this.n, groups: s.groups, items: items, closed: s.closed, op: s.op, pinned: s.pinned, theme: s.theme, accent: s.accent, fz: s.fz }));
     }
     applyTheme() {
       var el = document.documentElement;
       el.dataset.theme = this.state.theme;
       el.style.setProperty('--ac', this.state.accent || '#2563EB');
+      el.style.setProperty('--fz', String(this.state.fz / 100));
     }
 
     /* ---------- 보조 ---------- */
@@ -455,9 +461,10 @@
                 self.setState({ op: v });
                 if (Host.real) Host.post({ type: 'opacity', value: v }); else document.documentElement.style.opacity = v / 100;
               }} />
+            <button class="ib" aria-label="설정" aria-expanded=${s.settings} onClick=${function () { self.setState({ settings: !s.settings, menu: null }); }}>${Icon.sliders}</button>
             <button class=${'ib' + (s.pinned ? ' is-on' : '')} aria-label="항상 위에 고정" aria-pressed=${s.pinned}
               onClick=${function () { var v = !s.pinned; self.setState({ pinned: v }); Host.post({ type: 'pin', value: v }); }}>${Icon.pin}</button>
-            <button class="ib" aria-label="트레이로 숨기기" onClick=${function () { self.setState({ menu: null }); Host.post({ type: 'hide' }); }}>${Icon.minus}</button>
+            <button class="ib" aria-label="트레이로 숨기기" onClick=${function () { self.setState({ menu: null, settings: false }); Host.post({ type: 'hide' }); }}>${Icon.minus}</button>
           </header>
 
           ${cur ? this.renderDetail(cur) : html`
@@ -473,6 +480,17 @@
               <button class="menu-back" aria-label="메뉴 닫기" onClick=${function () { self.setState({ menu: null }); }} onContextMenu=${function (e) { e.preventDefault(); self.setState({ menu: null }); }}></button>
               <div class="menu" role="menu" style=${'left:' + menu.x + 'px;top:' + menu.y + 'px'}>
                 <button class="menu-item" role="menuitem" data-menu-item onClick=${function () { if (menu.kind === 'item') self.vanishItem(menu.id); else self.vanishGroup(menu.id); }}>${Icon.trash}${menuLabel}</button>
+              </div>
+            </div>` : null}
+
+          ${s.settings ? html`
+            <div class="menu-layer">
+              <button class="menu-back" aria-label="설정 닫기" onClick=${function () { self.setState({ settings: false }); }}></button>
+              <div class="menu settings" role="group" aria-label="설정">
+                <span class="settings-label">글자 크기</span>
+                <button class="ib sm" aria-label="글자 작게" disabled=${s.fz <= FZ_MIN} onClick=${function () { self.setState({ fz: clampFz(s.fz - FZ_STEP) }); }}>${Icon.minus}</button>
+                <span class="settings-value" role="status">${s.fz}%</span>
+                <button class="ib sm" aria-label="글자 크게" disabled=${s.fz >= FZ_MAX} onClick=${function () { self.setState({ fz: clampFz(s.fz + FZ_STEP) }); }}>${Icon.plus(14)}</button>
               </div>
             </div>` : null}
 

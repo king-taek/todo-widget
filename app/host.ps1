@@ -31,6 +31,108 @@ if (-not $createdNew) {
     return
 }
 
+$ShaFile = Join-Path $AppDir '.sha'
+$SkipFile = Join-Path $Root 'skip.sha'
+
+function New-WebClient {
+    $wc = New-Object System.Net.WebClient
+    $wc.Encoding = [System.Text.Encoding]::UTF8
+    $wc.Headers['User-Agent'] = 'todo-widget-updater'
+    try {
+        $proxy = [System.Net.WebRequest]::GetSystemWebProxy()
+        $proxy.Credentials = [System.Net.CredentialCache]::DefaultCredentials
+        $wc.Proxy = $proxy
+    } catch {}
+    return $wc
+}
+function Read-FirstLine([string]$path) {
+    try { if (Test-Path -LiteralPath $path) { return ([System.IO.File]::ReadAllText($path)).Trim() } } catch {}
+    return ''
+}
+function Install-Staged([string]$zip, [string]$sha) {
+    $part = Join-Path $Root 'app.new.part'
+    $new = Join-Path $Root 'app.new'
+    $tmp = Join-Path $env:TEMP ('todo-widget-' + $sha.Substring(0, 8))
+    foreach ($p in @($part, $new, $tmp)) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
+    $top = Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1
+    if (-not $top) { throw 'zip has no folder' }
+    $src = Join-Path $top.FullName 'app'
+    foreach ($need in @('host.ps1', 'web\index.html', 'web\app.js', 'web\app.css', 'lib\Microsoft.Web.WebView2.Core.dll', 'lib\Microsoft.Web.WebView2.WinForms.dll')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $src $need))) { throw ('missing in download: ' + $need) }
+    }
+    Copy-Item -LiteralPath $src -Destination $part -Recurse -Force
+    [System.IO.File]::WriteAllText((Join-Path $part '.sha'), $sha, $Utf8NoBom)
+    Rename-Item -LiteralPath $part -NewName 'app.new'
+    try { Remove-Item -LiteralPath $tmp -Recurse -Force } catch {}
+    try { Remove-Item -LiteralPath $zip -Force } catch {}
+}
+function Restart-ViaLauncher {
+    try { $Mutex.ReleaseMutex() } catch {}
+    try { $Mutex.Dispose() } catch {}
+    # 다시 뜬 쪽은 방금 받은 버전이므로 켤 때 확인을 건너뛴다 (교체에 실패해도 되풀이하지 않게)
+    $env:TODO_WIDGET_SKIP_STARTUP_UPDATE = '1'
+    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + (Join-Path $Root 'launch.ps1') + '"')) -WindowStyle Hidden
+}
+
+# ---------- 켤 때 업데이트: 창을 띄우기 전에 최신 커밋을 확인하고, 새 버전이면 받아서 바로 적용한다 ----------
+# 빨라야 하므로 확인은 2.5초, 받기는 8초까지만 기다린다. 넘기면 지금 버전으로 켜고 뒤에서 다시 시도한다.
+$script:StartupChecked = $false
+function Update-AtStartup {
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $sha = ''
+    try {
+        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+        $wc = New-WebClient
+        $task = $wc.DownloadStringTaskAsync((New-Object System.Uri(('https://github.com/{0}/commits/{1}.atom' -f $Repo, $Branch))))
+        if ($task.Wait(2500)) {
+            $m = [regex]::Match([string]$task.Result, 'Commit/([0-9a-f]{40})')
+            if ($m.Success) { $sha = $m.Groups[1].Value }
+        } else {
+            try { $wc.CancelAsync() } catch {}
+        }
+    } catch {
+        Write-Log ('startup check failed: ' + $_.Exception.Message)
+    }
+    if (-not $sha) { Write-Log ('startup check: no answer after ' + $watch.ElapsedMilliseconds + ' ms'); return $false }
+    $script:StartupChecked = $true
+    $local = Read-FirstLine $ShaFile
+    if (-not $local) {
+        # 처음 설치한 폴더는 방금 받은 것이므로 지금의 최신으로 본다
+        try { [System.IO.File]::WriteAllText($ShaFile, $sha, $Utf8NoBom) } catch {}
+        return $false
+    }
+    if ($local -eq $sha) { Write-Log ('startup check: up to date, ' + $watch.ElapsedMilliseconds + ' ms'); return $false }
+    if ((Read-FirstLine $SkipFile) -eq $sha) { return $false }
+    try {
+        $zip = Join-Path $env:TEMP ('todo-widget-' + $sha.Substring(0, 8) + '.zip')
+        $wc2 = New-WebClient
+        $task2 = $wc2.DownloadFileTaskAsync((New-Object System.Uri(('https://github.com/{0}/archive/{1}.zip' -f $Repo, $sha))), $zip)
+        if (-not $task2.Wait(8000)) {
+            try { $wc2.CancelAsync() } catch {}
+            $script:StartupChecked = $false
+            Write-Log 'startup update: download too slow, will retry in the background'
+            return $false
+        }
+        Install-Staged $zip $sha
+        Write-Log ('startup update: staged ' + $sha + ' in ' + $watch.ElapsedMilliseconds + ' ms')
+        return $true
+    } catch {
+        $script:StartupChecked = $false
+        Write-Log ('startup update failed: ' + $_.Exception.Message)
+        return $false
+    }
+}
+if (-not $env:TODO_WIDGET_SKIP_STARTUP_UPDATE) {
+    if (Update-AtStartup) {
+        Restart-ViaLauncher
+        return
+    }
+} else {
+    $script:StartupChecked = $true
+}
+
 # ---------- 선택 기능: 선명한 글자(DPI)와 둥근 모서리. 막혀 있으면 건너뛴다 ----------
 $script:HasNative = $false
 try {
@@ -127,9 +229,11 @@ if (-not $bounds) {
 }
 $form.Bounds = $bounds
 
+$script:SavedBounds = ''
 function Save-Bounds {
     try {
         $b = $form.Bounds
+        $script:SavedBounds = $b.ToString()
         $json = '{"x":' + $b.X + ',"y":' + $b.Y + ',"w":' + $b.Width + ',"h":' + $b.Height + '}'
         [System.IO.File]::WriteAllText($WindowFile, $json, $Utf8NoBom)
     } catch {}
@@ -369,24 +473,11 @@ $form.add_FormClosing({
     if (-not $script:Quitting) { $e.Cancel = $true; Hide-Window }
 })
 
-# ---------- 자동 업데이트: GitHub 의 최신 커밋을 보고, 달라졌으면 app.new 로 받아 둔다 ----------
-# 실제 교체는 다음 실행 때 launch.ps1 이 한다. app.new 는 완성된 뒤에만 그 이름을 갖는다.
-$ShaFile = Join-Path $AppDir '.sha'
-$SkipFile = Join-Path $Root 'skip.sha'
+# ---------- 켜져 있는 동안의 업데이트: 6시간마다 확인하고, 달라졌으면 app.new 로 받아 둔다 ----------
+# 쓰는 중에는 바꾸지 않는다. 교체는 다음 실행 때 launch.ps1 이 한다. app.new 는 완성된 뒤에만 그 이름을 갖는다.
 $script:Updating = $false
 $script:UpdateManual = $false
 
-function New-WebClient {
-    $wc = New-Object System.Net.WebClient
-    $wc.Encoding = [System.Text.Encoding]::UTF8
-    $wc.Headers['User-Agent'] = 'todo-widget-updater'
-    try {
-        $proxy = [System.Net.WebRequest]::GetSystemWebProxy()
-        $proxy.Credentials = [System.Net.CredentialCache]::DefaultCredentials
-        $wc.Proxy = $proxy
-    } catch {}
-    return $wc
-}
 function Complete-Update([string]$message, [bool]$staged) {
     $script:Updating = $false
     if ($message) { Write-Log ('update: ' + $message) }
@@ -396,29 +487,6 @@ function Complete-Update([string]$message, [bool]$staged) {
     } elseif ($script:UpdateManual -and $message) {
         try { $tray.ShowBalloonTip(4000, 'To-do', $message, [System.Windows.Forms.ToolTipIcon]::Info) } catch {}
     }
-}
-function Read-FirstLine([string]$path) {
-    try { if (Test-Path -LiteralPath $path) { return ([System.IO.File]::ReadAllText($path)).Trim() } } catch {}
-    return ''
-}
-function Install-Staged([string]$zip, [string]$sha) {
-    $part = Join-Path $Root 'app.new.part'
-    $new = Join-Path $Root 'app.new'
-    $tmp = Join-Path $env:TEMP ('todo-widget-' + $sha.Substring(0, 8))
-    foreach ($p in @($part, $new, $tmp)) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
-    $top = Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1
-    if (-not $top) { throw 'zip has no folder' }
-    $src = Join-Path $top.FullName 'app'
-    foreach ($need in @('host.ps1', 'web\index.html', 'web\app.js', 'web\app.css', 'lib\Microsoft.Web.WebView2.Core.dll', 'lib\Microsoft.Web.WebView2.WinForms.dll')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $src $need))) { throw ('missing in download: ' + $need) }
-    }
-    Copy-Item -LiteralPath $src -Destination $part -Recurse -Force
-    [System.IO.File]::WriteAllText((Join-Path $part '.sha'), $sha, $Utf8NoBom)
-    Rename-Item -LiteralPath $part -NewName 'app.new'
-    try { Remove-Item -LiteralPath $tmp -Recurse -Force } catch {}
-    try { Remove-Item -LiteralPath $zip -Force } catch {}
 }
 function Receive-RemoteSha([string]$sha) {
     $local = Read-FirstLine $ShaFile
@@ -474,16 +542,14 @@ function Start-UpdateCheck([bool]$manual) {
 }
 $miUpdate.add_Click({ Start-UpdateCheck $true })
 $miRestart.add_Click({
-    try {
-        $Mutex.ReleaseMutex(); $Mutex.Dispose()
-        Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + (Join-Path $Root 'launch.ps1') + '"')) -WindowStyle Hidden
-    } catch { Write-Log ('restart failed: ' + $_.Exception.Message) }
+    try { Restart-ViaLauncher } catch { Write-Log ('restart failed: ' + $_.Exception.Message) }
     Exit-App
 })
 
-# 시작 5초 뒤 한 번, 그 뒤로 6시간마다 확인한다
+# 켤 때 확인을 마쳤으면 6시간 뒤부터, 못 마쳤으면 5초 뒤에 한 번 더 확인한다
 $updateTimer = New-Object System.Windows.Forms.Timer
-$updateTimer.Interval = 5000
+$updateTimer.Interval = 6 * 60 * 60 * 1000
+if (-not $script:StartupChecked) { $updateTimer.Interval = 5000 }
 $updateTimer.add_Tick({
     $updateTimer.Interval = 6 * 60 * 60 * 1000
     Start-UpdateCheck $false
@@ -496,6 +562,8 @@ $pollTimer.Interval = 500
 $pollTimer.add_Tick({
     $script:Ticks++
     if ($ShowEvent.WaitOne(0)) { Show-Window }
+    # 마지막 위치와 크기를 기억한다: 무엇으로 움직였든 달라졌으면 적어 둔다
+    if ($form.Visible -and -not $script:DragKind -and $form.Bounds.ToString() -ne $script:SavedBounds) { Save-Bounds }
     if (-not $script:PageReady -and $script:Ticks -eq 6) { $script:PageReady = $true; Show-Window }
 })
 

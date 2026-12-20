@@ -2,11 +2,13 @@
 :root {
   /* 글꼴: 네트워크 없이 뜨도록 Windows 기본 글꼴만 쓴다 */
   --font: 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', 'Apple SD Gothic Neo', system-ui, sans-serif;
-  --fs-title: 15px;
-  --fs-head: 14px;
-  --fs-body: 13px;
-  --fs-meta: 12px;
-  --fs-micro: 11px;
+  /* --fz: 설정의 글자 크기 배율 (0.9 ~ 1.5). 글자와, 글자가 들어가는 줄 높이만 따라 커진다 */
+  --fz: 1;
+  --fs-title: calc(15px * var(--fz));
+  --fs-head: calc(14px * var(--fz));
+  --fs-body: calc(13px * var(--fz));
+  --fs-meta: calc(12px * var(--fz));
+  --fs-micro: calc(11px * var(--fz));
 
   /* 간격: 이 6단계만 쓴다 */
   --sp-1: 2px;
@@ -23,8 +25,9 @@
 
   /* 크기 */
   --h-bar: 36px;
-  --h-group: 30px;
-  --h-row: 32px;
+  --h-group: calc(30px * var(--fz));
+  --h-row: calc(32px * var(--fz));
+  --h-line: calc(26px * var(--fz));
   --sz-icon: 28px;
   --sz-icon-sm: 24px;
   --sz-check: 18px;
@@ -120,7 +123,7 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .grp-head.is-drop { background: var(--hov); }
 .chev { transition: transform var(--d-base) var(--ease); }
 .chev.is-closed { transform: rotate(-90deg); }
-.grp-name { flex: 1; min-width: 0; font-size: var(--fs-head); font-weight: 700; height: 26px; border-radius: var(--r-sm); padding: 0 var(--sp-1); }
+.grp-name { flex: 1; min-width: 0; font-size: var(--fs-head); font-weight: 700; height: var(--h-line); border-radius: var(--r-sm); padding: 0 var(--sp-1); }
 .grp-name[readonly] { cursor: default; }
 .grp-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--d-base) var(--ease); }
 .grp-inner { min-height: 0; overflow: hidden; display: flex; flex-direction: column; opacity: 0; transform: translateY(-6px); visibility: hidden; transition: opacity var(--d-base) var(--ease), transform var(--d-base) var(--ease), visibility 0s linear var(--d-base); }
@@ -134,7 +137,7 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .row-main { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--h-row); padding: 0 var(--sp-1) 0 var(--sp-3); cursor: grab; transition: opacity var(--d-fast) var(--ease), box-shadow var(--d-fast) var(--ease); }
 .row-main.is-dragging { opacity: .35; }
 .row-main.is-over { box-shadow: inset 0 2px 0 var(--ac); }
-.row-btn { flex: 1; min-width: 0; min-height: 28px; text-align: left; padding: var(--sp-1) var(--sp-3); display: flex; align-items: center; gap: var(--sp-3); border-radius: var(--r-sm); }
+.row-btn { flex: 1; min-width: 0; min-height: calc(28px * var(--fz)); text-align: left; padding: var(--sp-1) var(--sp-3); display: flex; align-items: center; gap: var(--sp-3); border-radius: var(--r-sm); }
 .row-text { flex: 1; min-width: 0; line-height: 1.35; overflow-wrap: anywhere; transition: color var(--d-slow) var(--ease); }
 .row-text > span { background: linear-gradient(currentColor, currentColor) no-repeat 0 55% / 0% 1.5px; -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background-size var(--d-slow) var(--ease); }
 .row-text.is-struck { color: var(--mut); }
@@ -151,21 +154,21 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .add.is-open > .clip { visibility: visible; transition: visibility 0s; }
 .add-main { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--h-row); padding: 0 var(--sp-1) 0 var(--sp-3); }
 .ghost { width: var(--sz-check); height: var(--sz-check); flex: none; border: 1.5px dashed var(--cb); border-radius: 50%; }
-.add-input { flex: 1; min-width: 0; height: 26px; padding: 0 var(--sp-3); border-bottom: 1.5px solid var(--ac); outline: none; }
+.add-input { flex: 1; min-width: 0; height: var(--h-line); padding: 0 var(--sp-3); border-bottom: 1.5px solid var(--ac); outline: none; }
 
 /* 상세 */
 .detail { padding: var(--sp-1) var(--sp-3) var(--sp-6) var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-4); animation: in-right var(--d-base) var(--ease-out); }
 .detail.is-out { animation: out-right var(--d-fast) var(--ease-in) forwards; }
 .d-top { display: flex; align-items: center; gap: var(--sp-1); margin-left: calc(var(--sp-4) * -1); }
 .d-group { flex: 1; font-size: var(--fs-meta); color: var(--sub); }
-.d-del { height: 26px; padding: 0 var(--sp-4); font-size: var(--fs-meta); color: var(--del); }
-.d-title { width: calc(100% + var(--sp-2)); font-size: var(--fs-title); font-weight: 700; height: 28px; border-radius: var(--r-sm); padding: 0 var(--sp-2); margin-left: calc(var(--sp-2) * -1); }
+.d-del { height: var(--h-line); padding: 0 var(--sp-4); font-size: var(--fs-meta); color: var(--del); }
+.d-title { width: calc(100% + var(--sp-2)); font-size: var(--fs-title); font-weight: 700; height: calc(28px * var(--fz)); border-radius: var(--r-sm); padding: 0 var(--sp-2); margin-left: calc(var(--sp-2) * -1); }
 .lbl { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-micro); color: var(--sub); }
 .fld { width: 100%; background: var(--fld); border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-3) var(--sp-4); font-size: var(--fs-body); color: var(--fg); }
 .fld:focus { border-color: var(--ac); outline: none; }
 textarea.fld { resize: vertical; line-height: 1.5; min-height: 56px; }
 .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.hint { font-size: var(--fs-micro); min-height: 16px; color: var(--sub); }
+.hint { font-size: var(--fs-micro); min-height: calc(16px * var(--fz)); color: var(--sub); }
 .hint.is-bad { color: var(--del); }
 .sub-head { display: flex; align-items: center; height: var(--h-group); }
 .sub-head > span { flex: 1; font-size: var(--fs-head); font-weight: 700; }
@@ -179,8 +182,16 @@ textarea.fld { resize: vertical; line-height: 1.5; min-height: 56px; }
 .menu-back { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; cursor: default; }
 .menu-back:hover { background: transparent; }
 .menu { position: absolute; background: var(--pop); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: 0 8px 20px rgba(29, 31, 35, .18); padding: var(--sp-2); animation: pop var(--d-fast) var(--ease-out); }
-.menu-item { height: 30px; padding: 0 10px 0 var(--sp-4); display: flex; align-items: center; gap: var(--sp-3); color: var(--del); white-space: nowrap; }
+.menu-item { height: var(--h-group); padding: 0 10px 0 var(--sp-4); display: flex; align-items: center; gap: var(--sp-3); color: var(--del); white-space: nowrap; }
 .menu-item:active { transform: scale(.96); }
+
+/* 설정: 맨 위 줄의 설정 버튼 아래에 뜬다 */
+.settings { right: var(--sp-3); top: calc(var(--h-bar) - var(--sp-1)); display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-5); }
+/* 설정 창 자체는 글자 크기를 따라 커지지 않는다. 누르는 동안 버튼이 움직이면 안 되기 때문이다 */
+.settings-label { font-size: 12px; color: var(--sub); margin-right: var(--sp-4); white-space: nowrap; }
+.settings-value { min-width: 44px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ib:disabled { opacity: .35; cursor: default; }
+.ib:disabled:hover { background: transparent; }
 
 /* 창 크기 조절 손잡이 */
 .grip { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; display: grid; place-items: center; color: var(--mut); cursor: nwse-resize; touch-action: none; }
