@@ -318,7 +318,7 @@ function Save-Data([string]$json) {
     }
 }
 
-# ---------- 완료 기록: 완료할 때마다 달별 파일(done\2026-12.md)에 날짜 제목 아래 적는다 ----------
+# ---------- 완료 기록: 완료할 때마다 주별 파일(done\2026-12-21~12-27.md, 월요일~일요일)에 날짜 제목 아래 적는다 ----------
 # 제목 한 줄("- 09:10 할 일 [분류]") 아래에, 화면이 보낸 내용(detail: 마감일, 메일 제목, 메모, 하위 항목)을 두 칸 들여 적는다.
 # 두 칸 들여 쓴 줄은 바로 위 제목에 딸린 것으로 보고, 완료를 해제하면 함께 지운다.
 function Get-DoneLine($m) {
@@ -326,12 +326,19 @@ function Get-DoneLine($m) {
     if ($m.group) { $line += ' [' + ([string]$m.group -replace '[\r\n]+', ' ').Trim() + ']' }
     return $line
 }
+# 그 날짜가 든 주(월요일~일요일)의 파일. 날짜는 늘 서기로 적는다 (Windows 달력 설정이 불기여도 파일 이름이 달라지지 않게)
+function Get-DoneFile($date) {
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $d = [datetime]::ParseExact($date, 'yyyy-MM-dd', $inv)
+    $mon = $d.AddDays(-((([int]$d.DayOfWeek) + 6) % 7))
+    return (Join-Path $DoneDir ($mon.ToString('yyyy-MM-dd', $inv) + '~' + $mon.AddDays(6).ToString('MM-dd', $inv) + '.md'))
+}
 function Add-DoneRecord($m) {
     try {
         $date = [string]$m.date
         if ($date -notmatch '^\d{4}-\d{2}-\d{2}$') { return }
         if (-not (Test-Path -LiteralPath $DoneDir)) { New-Item -ItemType Directory -Path $DoneDir -Force | Out-Null }
-        $file = Join-Path $DoneDir ($date.Substring(0, 7) + '.md')
+        $file = Get-DoneFile $date
         $add = ''
         $hasDay = $false
         if (Test-Path -LiteralPath $file) {
@@ -360,29 +367,35 @@ function Remove-DoneRecord($m) {
     try {
         $date = [string]$m.date
         if ($date -notmatch '^\d{4}-\d{2}-\d{2}$') { return }
-        $file = Join-Path $DoneDir ($date.Substring(0, 7) + '.md')
-        if (-not (Test-Path -LiteralPath $file)) { return }
-        $lines = New-Object 'System.Collections.Generic.List[string]'
-        foreach ($l in [System.IO.File]::ReadAllLines($file, [System.Text.Encoding]::UTF8)) { $lines.Add($l) }
-        $idx = $lines.LastIndexOf((Get-DoneLine $m))
-        if ($idx -lt 0) { return }
-        $lines.RemoveAt($idx)
-        while ($idx -lt $lines.Count -and $lines[$idx].StartsWith('  ')) { $lines.RemoveAt($idx) }
-        # 그 날짜에 남은 줄이 없으면 날짜 제목도 지운다
-        $nextIsEntry = ($idx -lt $lines.Count) -and $lines[$idx].StartsWith('- ')
-        if ($idx -gt 0 -and $lines[$idx - 1].StartsWith('## ') -and -not $nextIsEntry) {
-            $lines.RemoveAt($idx - 1)
-            if ($idx - 2 -ge 0 -and $lines[$idx - 2].Trim() -eq '') { $lines.RemoveAt($idx - 2) }
+        $target = Get-DoneLine $m
+        # 주별 파일에서 찾고, 없으면 예전 달별 파일(2026-12.md)에서 찾는다
+        foreach ($file in @((Get-DoneFile $date), (Join-Path $DoneDir ($date.Substring(0, 7) + '.md')))) {
+            if (-not (Test-Path -LiteralPath $file)) { continue }
+            $lines = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($l in [System.IO.File]::ReadAllLines($file, [System.Text.Encoding]::UTF8)) { $lines.Add($l) }
+            $idx = $lines.LastIndexOf($target)
+            if ($idx -lt 0) { continue }
+            $lines.RemoveAt($idx)
+            while ($idx -lt $lines.Count -and $lines[$idx].StartsWith('  ')) { $lines.RemoveAt($idx) }
+            # 그 날짜에 남은 줄이 없으면 날짜 제목도 지운다
+            $nextIsEntry = ($idx -lt $lines.Count) -and $lines[$idx].StartsWith('- ')
+            if ($idx -gt 0 -and $lines[$idx - 1].StartsWith('## ') -and -not $nextIsEntry) {
+                $lines.RemoveAt($idx - 1)
+                if ($idx - 2 -ge 0 -and $lines[$idx - 2].Trim() -eq '') { $lines.RemoveAt($idx - 2) }
+            }
+            [System.IO.File]::WriteAllLines($file, $lines.ToArray(), $Utf8Bom)
+            break
         }
-        [System.IO.File]::WriteAllLines($file, $lines.ToArray(), $Utf8Bom)
     } catch {
         Write-Log ('done record removal failed: ' + $_.Exception.Message)
     }
 }
+
 function Open-DoneFolder {
     try {
         if (-not (Test-Path -LiteralPath $DoneDir)) { New-Item -ItemType Directory -Path $DoneDir -Force | Out-Null }
-        $file = Join-Path $DoneDir ((Get-Date -Format 'yyyy-MM') + '.md')
+        # 이번 주 파일이 있으면 그 파일을 골라서 연다
+        $file = Get-DoneFile ((Get-Date).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture))
         if (Test-Path -LiteralPath $file) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"' + $file + '"') }
         else { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $DoneDir + '"') }
     } catch {
