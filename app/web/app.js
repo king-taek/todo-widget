@@ -15,7 +15,7 @@
     }
   };
 
-  var HOLD = 600, SLOW = 300, FAST = 120, QUICK = 80;
+  var HOLD = 600, SLOW = 300, BASE = 200, FAST = 120, QUICK = 80;
   var DONE = '__done';
   function ms(n) { return matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : n; }
   function pad(x) { return (x < 10 ? '0' : '') + x; }
@@ -97,7 +97,7 @@
         groups: d.groups, items: d.items, closed: d.closed, op: d.op, pinned: d.pinned !== false, theme: d.theme, accent: d.accent, fz: d.fz, settings: false,
         openId: null, target: null, draft: '', subDraft: '', dueText: '', subAdding: false, menu: null, edit: null,
         /* 진행 중인 애니메이션 단계. 1 줄 긋고 대기, 2 접히는 중(완료), 3 줄 걷고 대기, 5 접히는 중(해제), 4 자리 벌어지며 등장, 6 완료 취소 */
-        leaving: {}, gLeaving: {}, closing: false, returned: false, opening: false, drag: null, gdrag: null, over: null, day: dayKey()
+        leaving: {}, gLeaving: {}, closing: false, returned: false, opening: false, day: dayKey()
       };
       this.lastRefs = this.refs();
     }
@@ -113,6 +113,7 @@
       this.tm.day = setInterval(function () { var k = dayKey(); if (k !== self.state.day) self.setState({ day: k }); }, 60000);
       this.onKey = function (e) {
         if (e.key !== 'Escape' || e.defaultPrevented) return;
+        if (self.sort) { e.preventDefault(); self.sortEnd(true); return; }
         if (self.state.edit) return;
         if (self.state.menu || self.state.settings) self.setState({ menu: null, settings: false });
         else if (self.state.openId && !self.state.subAdding && !self.state.closing) self.closeDetail();
@@ -268,14 +269,15 @@
         self.setState({ leaving: self.phase(id, 0), items: self.state.items.filter(function (x) { return x.id !== id; }) });
       }, ms(SLOW));
     }
-    move(id, gid, beforeId) {
+    move(id, gid, beforeId, quiet, cb) {
       var it = this.state.items.find(function (x) { return x.id === id; });
-      if (!it || id === beforeId) { this.setState({ drag: null, over: null }); return; }
+      if (!it || id === beforeId) { if (cb) cb(); return; }
       var rest = this.state.items.filter(function (x) { return x.id !== id; });
       var at = beforeId ? rest.findIndex(function (x) { return x.id === beforeId; }) : -1;
       var moved = Object.assign({}, it, { g: gid });
       if (at < 0) rest.push(moved); else rest.splice(at, 0, moved);
-      this.setState({ items: rest, drag: null, over: null, leaving: this.phase(id, 4) });
+      if (quiet) { this.setState({ items: rest }, cb); return; }   /* 끌어 놓기: 이미 그 자리에 와 있으므로 등장 애니메이션이 없다 */
+      this.setState({ items: rest, leaving: this.phase(id, 4) }, cb);
       this.grow(id);
     }
 
@@ -285,14 +287,157 @@
       this.setState({ groups: this.state.groups.concat([{ id: id, name: '새 분류' }]), target: id, draft: '', leaving: this.phase(id, 4) });
       this.grow(id);
     }
-    moveGroup(id, beforeId) {
+    moveGroup(id, beforeId, quiet, cb) {
       var g = this.state.groups.find(function (x) { return x.id === id; });
-      if (!g || id === beforeId) { this.setState({ gdrag: null, over: null }); return; }
+      if (!g || id === beforeId) { if (cb) cb(); return; }
       var rest = this.state.groups.filter(function (x) { return x.id !== id; });
       var at = beforeId ? rest.findIndex(function (x) { return x.id === beforeId; }) : -1;
       if (at < 0) rest.push(g); else rest.splice(at, 0, g);
-      this.setState({ groups: rest, gdrag: null, over: null, leaving: this.phase(id, 4) });
+      if (quiet) { this.setState({ groups: rest }, cb); return; }
+      this.setState({ groups: rest, leaving: this.phase(id, 4) }, cb);
       this.grow(id);
+    }
+
+    /* ---------- 끌어 옮기기 ----------
+       누른 채 조금 움직이면(터치는 잠깐 누르고 있으면) 그 줄이 떠올라 포인터를 따라다니고,
+       다른 줄들은 놓일 자리를 비켜 준다. 놓으면 그 자리로 내려앉은 뒤에 순서를 바꾼다.
+       끄는 동안에는 화면을 다시 그리지 않고 translate 만 바꾼다. 상태는 this.sort 에 둔다. */
+    sortArm(e, kind, id) {
+      if (this.sort || this.arm || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      var self = this, touch = e.pointerType === 'touch';
+      var a = this.arm = { kind: kind, id: id, x: e.clientX, y: e.clientY, pid: e.pointerId, src: e.currentTarget };
+      a.move = function (ev) {
+        if (ev.pointerId !== a.pid) return;
+        if (self.sort) { self.sort.x = ev.clientX; self.sort.y = ev.clientY; self.sortUpdate(); return; }
+        var far = Math.abs(ev.clientX - a.x) + Math.abs(ev.clientY - a.y);
+        if (touch) { if (far > 8) self.sortDisarm(); }          /* 누르고 있기 전에 움직이면 스크롤이다 */
+        else if (far > 4) self.sortStart(ev.clientX, ev.clientY);
+      };
+      a.up = function (ev) { if (ev.pointerId !== a.pid) return; if (self.sort) self.sortEnd(ev.type !== 'pointerup'); else self.sortDisarm(); };
+      a.touch = function (ev) { if (self.sort) ev.preventDefault(); };
+      a.blur = function () { if (self.sort) self.sortEnd(true); else self.sortDisarm(); };
+      addEventListener('pointermove', a.move); addEventListener('pointerup', a.up); addEventListener('pointercancel', a.up);
+      addEventListener('touchmove', a.touch, { passive: false }); addEventListener('blur', a.blur);
+      if (touch) a.timer = setTimeout(function () { self.sortStart(a.x, a.y); }, 280);
+    }
+    sortDisarm() {
+      var a = this.arm; if (!a) return;
+      clearTimeout(a.timer);
+      removeEventListener('pointermove', a.move); removeEventListener('pointerup', a.up); removeEventListener('pointercancel', a.up);
+      removeEventListener('touchmove', a.touch); removeEventListener('blur', a.blur);
+      this.arm = null;
+    }
+    sortStart(x, y) {
+      var a = this.arm, list = document.querySelector('.list');
+      var el = a && list && a.src.closest(a.kind === 'item' ? '.row' : '.grp');
+      if (!el) { this.sortDisarm(); return; }
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      var lr = list.getBoundingClientRect(), r = el.getBoundingClientRect(), base = list.scrollTop - lr.top;
+      var d = { kind: a.kind, id: a.id, el: el, list: list, x: x, y: y, x0: a.x, y0: a.y, top0: r.top, grab: a.y - r.top, els: [], stops: [], p: -1 };
+      var seen = false, wait = [];
+      function add(node, o) {
+        if (node === el) { seen = true; d.p0 = d.stops.length; return; }
+        var b = node.getBoundingClientRect();
+        o.el = node; o.top = b.top + base; o.h = b.height; o.after = seen; o.dy = 0;
+        if (o.stop) { o.si = d.stops.length; d.stops.push(o); wait.forEach(function (w) { w.si = o.si; }); wait = []; }
+        else wait.push(o);
+        d.els.push(o);
+      }
+      var groups = [].slice.call(list.querySelectorAll('.grp'));
+      if (a.kind === 'item') {
+        d.h = r.height;
+        groups.forEach(function (g) {
+          var gid = g.getAttribute('data-g'), open = g.classList.contains('is-open'), fixed = g.classList.contains('is-fixed');
+          if (fixed && d.max == null) d.max = d.stops.length;      /* 완료 분류 앞까지만 놓을 수 있다 */
+          add(g.querySelector('.grp-head'), { stop: true, head: true, g: gid, open: open });
+          if (!open) return;
+          [].forEach.call(g.querySelectorAll('.row'), function (n) { add(n, { stop: true, g: gid, id: n.getAttribute('data-id') }); });
+          var ad = g.querySelector('.add'); if (ad) add(ad, { stop: false });
+        });
+        d.min = 1;
+      } else {
+        var nx = groups[groups.indexOf(el) + 1];
+        d.h = nx ? nx.getBoundingClientRect().top - r.top : r.height;
+        groups.forEach(function (g) { add(g, { stop: !g.classList.contains('is-fixed'), g: g.getAttribute('data-g') }); });
+        d.min = 0; d.max = d.stops.length;
+      }
+      wait.forEach(function (w) { w.si = d.stops.length; });
+      if (d.max == null) d.max = d.stops.length;
+      /* 떠오르는 것은 복사본이다. 원래 줄은 자리만 차지한 채 투명해진다 (분류 안쪽은 넘치는 부분을 잘라 내기 때문) */
+      var ghost = d.ghost = document.createElement('div'), copy = el.cloneNode(true);
+      ghost.className = 'drag-ghost'; copy.style.margin = '0';
+      ghost.style.left = r.left + 'px'; ghost.style.top = r.top + 'px'; ghost.style.width = r.width + 'px'; ghost.style.height = r.height + 'px';
+      ghost.appendChild(copy); document.body.appendChild(ghost);
+      el.style.opacity = '0';                                  /* visibility 는 안쪽에서 다시 켜는 곳이 있어 쓰지 않는다 */
+      document.documentElement.setAttribute('data-sorting', a.kind);
+      try { getSelection().removeAllRanges(); } catch (x) {}
+      ghost.getBoundingClientRect(); ghost.classList.add('is-up');
+      this.sort = d;
+      if (this.state.menu || this.state.settings) this.setState({ menu: null, settings: false });
+      var self = this;
+      (function loop() {                                        /* 목록 위아래 끝에 가까이 가면 저절로 스크롤한다 */
+        if (self.sort !== d || d.ending) return;
+        var b = list.getBoundingClientRect(), edge = 36, v = 0;
+        if (d.y < b.top + edge) v = -Math.min(1, (b.top + edge - d.y) / edge);
+        else if (d.y > b.bottom - edge) v = Math.min(1, (d.y - (b.bottom - edge)) / edge);
+        if (v) { var t = list.scrollTop; list.scrollTop = t + v * 9; if (list.scrollTop !== t) self.sortUpdate(); }
+        d.raf = requestAnimationFrame(loop);
+      })();
+      this.sortUpdate();
+    }
+    sortUpdate(force) {
+      var d = this.sort; if (!d || (d.ending && force == null)) return;
+      var lr = d.list.getBoundingClientRect(), base = d.list.scrollTop - lr.top;
+      var top = Math.max(lr.top, Math.min(lr.bottom - Math.min(d.h, 36), d.y - d.grab));   /* 목록 밖으로는 나가지 않는다 */
+      if (force == null) {
+        var dx = Math.max(-10, Math.min(10, (d.x - d.x0) * 0.2));
+        d.ghost.style.translate = dx.toFixed(1) + 'px ' + (top - d.top0).toFixed(1) + 'px';
+      }
+      /* 끄는 줄을 뺀 배치에서, 가운데가 끄는 줄의 윗변보다 위에 있는 것들 다음이 놓일 자리다 */
+      var p = 0, t = top + base;
+      if (force != null) p = force;
+      else {
+        d.stops.forEach(function (o) { if (o.top - (o.after ? d.h : 0) + o.h / 2 < t) p = o.si + 1; });
+        p = Math.max(d.min, Math.min(d.max, p));
+      }
+      if (p === d.p) return;
+      d.p = p;
+      var prev = d.kind === 'item' ? d.stops[p - 1] : null;
+      var into = !!prev && prev.head && !prev.open;             /* 접힌 분류: 자리를 벌리지 않고 분류 줄만 강조 */
+      var gap = into ? 0 : d.h;
+      d.els.forEach(function (o) {
+        var dy = (o.after ? -d.h : 0) + (o.si >= p ? gap : 0);
+        if (dy !== o.dy) { o.dy = dy; o.el.style.translate = dy ? '0 ' + dy + 'px' : ''; }
+        if (o.head) { if (into && o === prev) o.el.setAttribute('data-drop', ''); else o.el.removeAttribute('data-drop'); }
+      });
+      d.into = into;
+    }
+    sortEnd(cancel) {
+      var d = this.sort, self = this; if (!d || d.ending) return;
+      if (cancel) this.sortUpdate(d.p0);
+      d.ending = true; cancelAnimationFrame(d.raf); this.sortDisarm();
+      var lr = d.list.getBoundingClientRect(), base = d.list.scrollTop - lr.top, p = d.p, prev = d.stops[p - 1], dest;
+      if (d.kind === 'item') dest = prev.top + prev.dy + (d.into ? 0 : prev.h);
+      else { var at = d.els.filter(function (o) { return o.si >= p; })[0]; dest = at ? at.top + at.dy - d.h : d.top0 + base; }
+      d.ghost.classList.add('is-settling'); d.ghost.classList.remove('is-up');
+      if (d.into) d.ghost.classList.add('is-into');
+      d.ghost.style.translate = '0 ' + (dest - base - d.top0).toFixed(1) + 'px';
+      function clean() {
+        document.documentElement.removeAttribute('data-sorting');   /* 전환을 먼저 끄고 자리를 되돌린다 */
+        d.els.forEach(function (o) { o.el.style.translate = ''; if (o.head) o.el.removeAttribute('data-drop'); });
+        d.el.style.opacity = '';
+        if (d.ghost.parentNode) d.ghost.parentNode.removeChild(d.ghost);
+        self.sort = null;
+      }
+      this.tm.sort = setTimeout(function () {
+        if (p === d.p0) { clean(); return; }
+        if (d.kind === 'item') {
+          var nx = d.stops[p], before = prev.head && !prev.open ? null : (nx && !nx.head && nx.g === prev.g ? nx.id : null);
+          self.move(d.id, prev.g, before, true, clean);
+        } else {
+          self.moveGroup(d.id, d.stops[p] ? d.stops[p].g : null, true, clean);
+        }
+      }, ms(BASE));
     }
     toggleGroup(id, closed) {
       var c = Object.assign({}, this.state.closed); c[id] = closed;
@@ -371,15 +516,11 @@
         else self.complete(i.id);
       }
       return html`
-        <div key=${i.id} class=${'row' + (gone ? ' is-gone' : '') + (lv === 4 ? ' grow' : '')}>
+        <div key=${i.id} data-id=${i.id} class=${'row' + (gone ? ' is-gone' : '') + (lv === 4 ? ' grow' : '')}>
           <div class="clip">
-            <div class=${'row-main' + (s.drag === i.id ? ' is-dragging' : '') + (s.over === i.id && s.drag !== i.id ? ' is-over' : '')}
-              draggable=${editing ? 'false' : 'true'}
-              onContextMenu=${function (e) { if (editing) return; self.openMenu(e, 'item', i.id, 88, 78); }}
-              onDragStart=${function (e) { e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', i.id); } catch (x) {} self.setState({ drag: i.id }); }}
-              onDragOver=${function (e) { if (!s.drag || i.done) return; e.preventDefault(); e.stopPropagation(); if (s.over !== i.id) self.setState({ over: i.id }); }}
-              onDrop=${function (e) { if (!s.drag || i.done) return; e.preventDefault(); e.stopPropagation(); self.move(s.drag, i.g, i.id); }}
-              onDragEnd=${function () { self.setState({ drag: null, over: null }); }}>
+            <div class=${'row-main' + (i.done ? '' : ' can-drag')}
+              onPointerDown=${function (e) { if (!i.done && !lv && !editing && !e.target.closest('input')) self.sortArm(e, 'item', i.id); }}
+              onContextMenu=${function (e) { if (editing || self.sort) { e.preventDefault(); return; } self.sortDisarm(); self.openMenu(e, 'item', i.id, 88, 78); }}>
               <input type="checkbox" aria-label="완료" checked=${struck} onChange=${toggle} />
 ${editing ? this.editInput(i.text) : html`              <button class="row-btn" onClick=${function () { self.openDetail(i); }}>
                 <span class=${'row-text' + (struck ? ' is-struck' : '')}><span>${i.text}</span></span>
@@ -395,28 +536,7 @@ ${editing ? this.editInput(i.text) : html`              <button class="row-btn" 
       var self = this, s = this.state;
       var open = !s.closed[g.id];
       var adding = s.target === g.id;
-      var cls = 'grp' + (open ? ' is-open' : '') + (s.gLeaving[g.id] ? ' is-leaving' : '') + (s.leaving[g.id] === 4 ? ' grow' : '') + (s.gdrag === g.id ? ' is-dragging' : '')
-        + (s.over === 'gt:' + g.id ? ' is-over-top' : '') + (s.over === 'gb:' + g.id ? ' is-over-bottom' : '');
-      var headCls = 'grp-head' + (s.over === 'g:' + g.id ? ' is-drop' : '');
-      /* 분류를 끄는 동안에는 분류 전체(이름 줄과 그 안의 할 일)가 놓을 자리다. 위쪽 절반이면 앞, 아래쪽 절반이면 뒤 */
-      function groupOver(e) {
-        if (!s.gdrag) return;
-        e.preventDefault();
-        if (s.gdrag === g.id) { if (s.over) self.setState({ over: null }); return; }
-        var r = e.currentTarget.getBoundingClientRect();
-        var key = (fixed || e.clientY < r.top + r.height / 2 ? 'gt:' : 'gb:') + g.id;
-        if (s.over !== key) self.setState({ over: key });
-      }
-      function groupDrop(e) {
-        if (!s.gdrag) return;
-        e.preventDefault(); e.stopPropagation();
-        var before = fixed ? null : g.id;
-        if (s.over === 'gb:' + g.id) {
-          var nx = s.groups[s.groups.findIndex(function (x) { return x.id === g.id; }) + 1];
-          before = nx ? nx.id : null;
-        }
-        self.moveGroup(s.gdrag, before);
-      }
+      var cls = 'grp' + (open ? ' is-open' : '') + (fixed ? ' is-fixed' : '') + (s.gLeaving[g.id] ? ' is-leaving' : '') + (s.leaving[g.id] === 4 ? ' grow' : '');
       /* 분류 줄: 누르면 펼치고(이름은 그대로 고칠 수 있음), 누른 채 끌면 분류 순서를 바꾼다 */
       function headClick(e) {
         if (e.target.closest('button')) return;
@@ -426,24 +546,12 @@ ${editing ? this.editInput(i.text) : html`              <button class="row-btn" 
         if (name && document.activeElement !== name) { name.focus(); try { name.setSelectionRange(name.value.length, name.value.length); } catch (x) {} }
       }
       return html`
-        <div key=${g.id} class=${cls} onDragOver=${groupOver} onDrop=${groupDrop}>
+        <div key=${g.id} data-g=${g.id} class=${cls}>
           <div class="clip">
-            <div class=${headCls} draggable=${fixed ? 'false' : 'true'} onClick=${headClick}
+            <div class=${'grp-head' + (fixed ? '' : ' can-drag')} onClick=${headClick}
+              onPointerDown=${function (e) { if (!fixed && !e.target.closest('button')) self.sortArm(e, 'group', g.id); }}
               onDblClick=${function (e) { var name = e.currentTarget.querySelector('.grp-name'); if (!fixed && name && !e.target.closest('button')) { name.focus(); name.select(); } }}
-              onContextMenu=${function (e) { if (fixed) e.preventDefault(); else self.openMenu(e, 'group', g.id, 206); }}
-              onDragStart=${function (e) {
-                if (fixed || e.target.closest('button')) { e.preventDefault(); return; }
-                if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-                e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', g.id); } catch (x) {}
-                self.setState({ gdrag: g.id, target: null, draft: '' });
-              }}
-              onDragOver=${function (e) {
-                if (fixed || !s.drag) return; e.preventDefault(); if (s.over !== 'g:' + g.id) self.setState({ over: 'g:' + g.id });
-              }}
-              onDrop=${function (e) {
-                if (fixed || !s.drag) return; e.preventDefault(); self.move(s.drag, g.id, null);
-              }}
-              onDragEnd=${function () { self.setState({ gdrag: null, drag: null, over: null }); }}>
+              onContextMenu=${function (e) { if (fixed || self.sort) e.preventDefault(); else { self.sortDisarm(); self.openMenu(e, 'group', g.id, 206); } }}>
               <button class="ib sm" aria-label="분류 접기 또는 펴기" aria-expanded=${open} onClick=${function () { self.toggleGroup(g.id, open); }}>${Icon.chev(!open)}</button>
               <input class="grp-name" aria-label="분류 이름" readOnly=${fixed} tabIndex=${fixed ? -1 : 0} value=${g.name}
                 onKeyDown=${function (e) { if (isEnter(e) || e.key === 'Escape') { e.preventDefault(); e.target.blur(); } }}
@@ -587,9 +695,7 @@ ${editing ? this.editInput(i.text) : html`              <button class="row-btn" 
           </header>
 
           ${cur ? this.renderDetail(cur) : html`
-            <div class=${'list' + (s.opening ? ' is-out' : s.returned ? ' is-back' : '')}
-              onDragOver=${function (e) { if (s.gdrag) e.preventDefault(); }}
-              onDrop=${function (e) { if (s.gdrag && e.target === e.currentTarget) { e.preventDefault(); self.moveGroup(s.gdrag, null); } }}>
+            <div class=${'list' + (s.opening ? ' is-out' : s.returned ? ' is-back' : '')}>
               ${s.groups.map(function (g) {
                 return self.renderGroup(g, s.items.filter(function (i) { return i.g === g.id && !i.done; }), false);
               })}

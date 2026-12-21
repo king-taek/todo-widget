@@ -118,14 +118,11 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 
 /* 분류 */
 .grp { display: grid; grid-template-rows: 1fr; margin-top: var(--sp-3); }
-.grp.is-dragging { opacity: .35; }
-.grp.is-over-top { box-shadow: inset 0 2px 0 var(--ac); }
-.grp.is-over-bottom { box-shadow: inset 0 -2px 0 var(--ac); }
 .grp.is-leaving { grid-template-rows: 0fr; opacity: 0; margin-top: 0; transition: grid-template-rows var(--d-slow) var(--ease), margin-top var(--d-slow) var(--ease), opacity var(--d-base) var(--ease-in); }
 .clip { min-height: 0; overflow: hidden; }
 .grp-head { display: flex; align-items: center; height: var(--h-group); border-radius: var(--r-md); transition: background var(--d-fast) var(--ease); }
-.grp-head.is-drop { background: var(--hov); }
-.grp-head[draggable=true] { cursor: grab; }
+.grp-head[data-drop] { background: var(--hov); }
+.grp-head.can-drag { cursor: grab; }
 .chev { transition: transform var(--d-base) var(--ease); }
 .chev.is-closed { transform: rotate(-90deg); }
 .grp-name { flex: 1; min-width: 0; font-size: var(--fs-head); font-weight: 700; height: var(--h-line); border-radius: var(--r-sm); padding: 0 var(--sp-1); }
@@ -140,9 +137,8 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .row { display: grid; grid-template-rows: 1fr; }
 .row.is-gone { grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--d-slow) var(--ease), opacity var(--d-base) var(--ease-in); }
 .grow { animation: grow var(--d-slow) var(--ease); }
-.row-main { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--h-row); padding: 0 var(--sp-1) 0 var(--sp-3); cursor: grab; transition: opacity var(--d-fast) var(--ease), box-shadow var(--d-fast) var(--ease); }
-.row-main.is-dragging { opacity: .35; }
-.row-main.is-over { box-shadow: inset 0 2px 0 var(--ac); }
+.row-main { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--h-row); padding: 0 var(--sp-1) 0 var(--sp-3); }
+.row-main.can-drag { cursor: grab; }
 .row-btn { flex: 1; min-width: 0; min-height: calc(24px * var(--fz)); text-align: left; padding: var(--sp-1) var(--sp-3); display: flex; align-items: center; gap: var(--sp-3); border-radius: var(--r-sm); }
 .row-text { flex: 1; min-width: 0; line-height: 1.35; overflow-wrap: anywhere; transition: color var(--d-slow) var(--ease); }
 .row-text > span { background: linear-gradient(currentColor, currentColor) no-repeat 0 55% / 0% 1.5px; -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background-size var(--d-slow) var(--ease); }
@@ -214,6 +210,18 @@ textarea.fld { resize: vertical; line-height: 1.5; min-height: 56px; }
 @keyframes pop { from { transform: translateY(-6px); opacity: 0; } }
 
 /* Windows의 "애니메이션 효과" 끔 설정을 따른다 */
+/* ---------- 끌어 옮기기 ----------
+   끄는 동안: 떠오른 복사본(.drag-ghost)이 포인터를 따라다니고, 나머지는 translate 로 자리를 비킨다.
+   분류 안쪽은 평소에 넘치는 부분을 잘라 내므로, 그동안만 풀어 준다. */
+:root[data-sorting] * { cursor: grabbing !important; }
+:root[data-sorting] .w { pointer-events: none; }
+:root[data-sorting] .grp > .clip, :root[data-sorting] .grp.is-open .grp-inner { overflow: visible; }
+:root[data-sorting] .row, :root[data-sorting] .add, :root[data-sorting] .grp-head, :root[data-sorting=group] .grp { transition: translate var(--d-base) var(--ease), background var(--d-fast) var(--ease); }
+.drag-ghost { position: fixed; z-index: 60; margin: 0; pointer-events: none; background: var(--bg); border-radius: var(--r-md); box-shadow: 0 0 0 1px transparent, 0 0 0 rgba(29, 31, 35, 0); transition: scale var(--d-base) var(--ease), box-shadow var(--d-base) var(--ease), opacity var(--d-base) var(--ease); }
+.drag-ghost.is-up { scale: 1.03; box-shadow: 0 0 0 1px var(--line), 0 8px 20px rgba(29, 31, 35, .18); }
+.drag-ghost.is-settling { transition: translate var(--d-base) var(--ease), scale var(--d-base) var(--ease), box-shadow var(--d-base) var(--ease), opacity var(--d-base) var(--ease); }
+.drag-ghost.is-into { opacity: 0; scale: .92; }
+
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
