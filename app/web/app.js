@@ -42,6 +42,17 @@
   function stamp() { var d = new Date(); return dayKey() + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
   var DOW = ['일', '월', '화', '수', '목', '금', '토'];
   /* 완료 기록 파일에 적을 한 줄의 재료. 해제할 때 같은 줄을 찾아 지우려고 할 일에도 남겨 둔다 */
+  /* 완료 기록에 제목 아래로 딸려 가는 내용. 한 줄이 한 항목이고, 호스트가 두 칸 들여 적는다 */
+  function doneDetail(it) {
+    function one(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
+    var out = [];
+    if (it.due) out.push('- 마감: ' + one(it.due));
+    if (one(it.mail)) out.push('- 메일 제목: ' + one(it.mail));
+    String(it.note || '').split(/\r?\n/).map(function (l) { return l.replace(/\s+$/, ''); }).filter(function (l) { return l.trim(); })
+      .forEach(function (l, n) { out.push(n ? '  ' + l : '- 메모: ' + l.replace(/^\s+/, '')); });
+    (it.subs || []).forEach(function (x) { if (one(x.text)) out.push('- [' + (x.done ? 'x' : ' ') + '] ' + one(x.text)); });
+    return out;
+  }
   function doneRecord(at, text, group) {
     var a = at.slice(0, 10).split('-').map(Number);
     return { date: at.slice(0, 10), time: at.slice(11, 16), dow: DOW[new Date(a[0], a[1] - 1, a[2]).getDay()], text: text, group: group || '' };
@@ -226,10 +237,10 @@
       var cur = st.items.find(function (x) { return x.id === id; });
       var rec = null;
       if (cur && done) {
-        /* 완료가 확정된 순간에 날짜별 기록 파일에 한 줄 적는다 */
+        /* 완료가 확정된 순간에 날짜별 기록 파일에 적는다: 제목 한 줄, 그 아래에 마감일·메일 제목·메모·하위 항목 */
         var grp = st.groups.find(function (g) { return g.id === cur.g; });
         rec = doneRecord(cur.doneAt || stamp(), cur.text, grp ? grp.name : '');
-        Host.post(Object.assign({ type: 'done' }, rec));
+        Host.post(Object.assign({ type: 'done', detail: doneDetail(cur) }, rec));
       } else if (cur && cur.doneRec) {
         /* 완료를 해제하면 적어 둔 줄을 지운다 */
         Host.post(Object.assign({ type: 'undone' }, cur.doneRec));

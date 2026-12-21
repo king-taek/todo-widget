@@ -30,7 +30,7 @@
   --h-line: calc(24px * var(--fz));
   --sz-icon: 28px;
   --sz-icon-sm: 24px;
-  --sz-check: 18px;
+  --sz-check: 15px;
 
   /* 모션: 지속 시간 3종, 곡선 3종, 체크 스프링 1종 */
   --d-quick: 80ms;
@@ -102,8 +102,9 @@ button:hover { background: var(--hov); }
 .op::-webkit-slider-thumb { -webkit-appearance: none; width: 9px; height: 9px; border-radius: 50%; background: var(--mut); margin-top: -3.5px; }
 
 /* 체크박스 */
-input[type=checkbox] { appearance: none; width: var(--sz-check); height: var(--sz-check); flex: none; border: 1.5px solid var(--cb); border-radius: 50%; cursor: pointer; display: grid; place-items: center; transition: background var(--d-fast) var(--ease), border-color var(--d-fast) var(--ease); }
-input[type=checkbox]::after { content: ""; width: 8px; height: 4px; border-left: 2px solid var(--on-ac); border-bottom: 2px solid var(--on-ac); transform: rotate(-45deg) scale(0); margin-top: -2px; transition: transform var(--d-base) var(--ease); }
+input[type=checkbox] { appearance: none; position: relative; width: var(--sz-check); height: var(--sz-check); flex: none; border: 1.5px solid var(--cb); border-radius: 50%; cursor: pointer; display: grid; place-items: center; transition: background var(--d-fast) var(--ease), border-color var(--d-fast) var(--ease); }
+input[type=checkbox]::before { content: ""; position: absolute; inset: -5px; }   /* 보이는 것보다 넓게 눌린다 */
+input[type=checkbox]::after { content: ""; width: 7px; height: 3.5px; border-left: 1.5px solid var(--on-ac); border-bottom: 1.5px solid var(--on-ac); transform: rotate(-45deg) scale(0); margin-top: -1.5px; transition: transform var(--d-base) var(--ease); }
 input[type=checkbox]:checked { background: var(--ac); border-color: var(--ac); }
 input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 @supports (transition-timing-function: linear(0, 1)) {
@@ -128,6 +129,7 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .grp-name { flex: 1; min-width: 0; font-size: var(--fs-head); font-weight: 700; height: var(--h-line); border-radius: var(--r-sm); padding: 0 var(--sp-1); }
 /* 이름 칸은 누름을 받지 않고 줄 전체에 넘긴다. 그래야 이름 위를 잡고도 분류를 끌 수 있다. 줄을 누르면 이름 끝에 커서가 놓이고, 두 번 누르면 전체가 선택된다 */
 .grp-name { pointer-events: none; }
+.grp.is-fixed .grp-name { font-size: var(--fs-meta); font-weight: 400; color: var(--mut); }
 .grp-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--d-base) var(--ease); }
 .grp-inner { min-height: 0; overflow: hidden; display: flex; flex-direction: column; opacity: 0; transform: translateY(-6px); visibility: hidden; transition: opacity var(--d-base) var(--ease), transform var(--d-base) var(--ease), visibility 0s linear var(--d-base); }
 .grp.is-open .grp-body { grid-template-rows: 1fr; transition-duration: var(--d-slow); }
@@ -137,7 +139,7 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .row { display: grid; grid-template-rows: 1fr; }
 .row.is-gone { grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--d-slow) var(--ease), opacity var(--d-base) var(--ease-in); }
 .grow { animation: grow var(--d-slow) var(--ease); }
-.row-main { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--h-row); padding: 0 var(--sp-1) 0 var(--sp-3); }
+.row-main { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--h-row); padding: 0 var(--sp-1) 0 var(--sp-2); }
 .row-main.can-drag { cursor: grab; }
 .row-btn { flex: 1; min-width: 0; min-height: calc(24px * var(--fz)); text-align: left; padding: var(--sp-1) var(--sp-3); display: flex; align-items: center; gap: var(--sp-3); border-radius: var(--r-sm); }
 .row-text { flex: 1; min-width: 0; line-height: 1.35; overflow-wrap: anywhere; transition: color var(--d-slow) var(--ease); }
@@ -154,7 +156,7 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .add > .clip { visibility: hidden; transition: visibility 0s linear var(--d-fast); }
 .add.is-open { grid-template-rows: 1fr; opacity: 1; transition-duration: var(--d-base); }
 .add.is-open > .clip { visibility: visible; transition: visibility 0s; }
-.add-main { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--h-row); padding: 0 var(--sp-1) 0 var(--sp-3); }
+.add-main { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--h-row); padding: 0 var(--sp-1) 0 var(--sp-2); }
 .ghost { width: var(--sz-check); height: var(--sz-check); flex: none; border: 1.5px dashed var(--cb); border-radius: 50%; }
 .add-input { flex: 1; min-width: 0; height: var(--h-line); padding: 0 var(--sp-3); border-bottom: 1.5px solid var(--ac); outline: none; }
 
@@ -175,10 +177,10 @@ textarea.fld { resize: vertical; line-height: 1.5; min-height: 56px; }
 .hint.is-bad { color: var(--del); }
 .sub-head { display: flex; align-items: center; height: var(--h-group); }
 .sub-head > span { flex: 1; font-size: var(--fs-head); font-weight: 700; }
-.sub-row { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--h-row); }
+.sub-row { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--h-row); }
 .sub-row > span { padding: 0 var(--sp-3); overflow-wrap: anywhere; }
 .sub-row.is-done > span { color: var(--mut); text-decoration: line-through; }
-.sub-add { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--h-row); animation: pop var(--d-fast) var(--ease-out); }
+.sub-add { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--h-row); animation: pop var(--d-fast) var(--ease-out); }
 
 /* 우클릭 메뉴 */
 .menu-layer { position: absolute; inset: 0; }

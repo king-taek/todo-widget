@@ -318,7 +318,9 @@ function Save-Data([string]$json) {
     }
 }
 
-# ---------- 완료 기록: 완료할 때마다 달별 파일(done\2026-12.md)에 날짜 제목 아래 한 줄씩 적는다 ----------
+# ---------- 완료 기록: 완료할 때마다 달별 파일(done\2026-12.md)에 날짜 제목 아래 적는다 ----------
+# 제목 한 줄("- 09:10 할 일 [분류]") 아래에, 화면이 보낸 내용(detail: 마감일, 메일 제목, 메모, 하위 항목)을 두 칸 들여 적는다.
+# 두 칸 들여 쓴 줄은 바로 위 제목에 딸린 것으로 보고, 완료를 해제하면 함께 지운다.
 function Get-DoneLine($m) {
     $line = '- ' + [string]$m.time + ' ' + ([string]$m.text -replace '[\r\n]+', ' ').Trim()
     if ($m.group) { $line += ' [' + ([string]$m.group -replace '[\r\n]+', ' ').Trim() + ']' }
@@ -344,6 +346,11 @@ function Add-DoneRecord($m) {
             $add += $head + "`r`n"
         }
         $add += (Get-DoneLine $m) + "`r`n"
+        foreach ($d in @($m.detail)) {
+            if ($null -eq $d) { continue }
+            $t = ([string]$d -replace '[\r\n]+', ' ').TrimEnd()
+            if ($t.Trim().Length -gt 0) { $add += '  ' + $t + "`r`n" }
+        }
         [System.IO.File]::AppendAllText($file, $add, $Utf8Bom)
     } catch {
         Write-Log ('done record failed: ' + $_.Exception.Message)
@@ -360,6 +367,7 @@ function Remove-DoneRecord($m) {
         $idx = $lines.LastIndexOf((Get-DoneLine $m))
         if ($idx -lt 0) { return }
         $lines.RemoveAt($idx)
+        while ($idx -lt $lines.Count -and $lines[$idx].StartsWith('  ')) { $lines.RemoveAt($idx) }
         # 그 날짜에 남은 줄이 없으면 날짜 제목도 지운다
         $nextIsEntry = ($idx -lt $lines.Count) -and $lines[$idx].StartsWith('- ')
         if ($idx -gt 0 -and $lines[$idx - 1].StartsWith('## ') -and -not $nextIsEntry) {
