@@ -15,7 +15,7 @@
     }
   };
 
-  var HOLD = 600, SLOW = 300, FAST = 120;
+  var HOLD = 600, SLOW = 300, FAST = 120, QUICK = 80;
   var DONE = '__done';
   function ms(n) { return matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : n; }
   function pad(x) { return (x < 10 ? '0' : '') + x; }
@@ -79,6 +79,7 @@
     sliders: html`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>`,
     minus: html`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 12h12" /></svg>`,
     back: html`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6" /></svg>`,
+    pencil: html`<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4z" /><path d="M13.5 6.5l4 4" /></svg>`,
     trash: html`<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3" /></svg>`,
     folder: html`<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>`,
     grip: html`<svg aria-hidden="true" width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M9 3L3 9M9 6.5L6.5 9" /></svg>`,
@@ -94,7 +95,7 @@
       this.prev = {};
       this.state = {
         groups: d.groups, items: d.items, closed: d.closed, op: d.op, pinned: d.pinned !== false, theme: d.theme, accent: d.accent, fz: d.fz, settings: false,
-        openId: null, target: null, draft: '', subDraft: '', dueText: '', subAdding: false, menu: null,
+        openId: null, target: null, draft: '', subDraft: '', dueText: '', subAdding: false, menu: null, edit: null,
         /* 진행 중인 애니메이션 단계. 1 줄 긋고 대기, 2 접히는 중(완료), 3 줄 걷고 대기, 5 접히는 중(해제), 4 자리 벌어지며 등장, 6 완료 취소 */
         leaving: {}, gLeaving: {}, closing: false, returned: false, opening: false, drag: null, gdrag: null, over: null, day: dayKey()
       };
@@ -112,6 +113,7 @@
       this.tm.day = setInterval(function () { var k = dayKey(); if (k !== self.state.day) self.setState({ day: k }); }, 60000);
       this.onKey = function (e) {
         if (e.key !== 'Escape' || e.defaultPrevented) return;
+        if (self.state.edit) return;
         if (self.state.menu || self.state.settings) self.setState({ menu: null, settings: false });
         else if (self.state.openId && !self.state.subAdding && !self.state.closing) self.closeDetail();
       };
@@ -125,14 +127,15 @@
     }
     componentDidUpdate() {
       var st = this.state, ps = this.prev, self = this;
-      this.prev = { target: st.target, menu: st.menu, subAdding: st.subAdding, theme: st.theme, accent: st.accent, fz: st.fz };
+      this.prev = { target: st.target, menu: st.menu, subAdding: st.subAdding, theme: st.theme, accent: st.accent, fz: st.fz, edit: st.edit };
       function focus(sel) {
         clearTimeout(self.tm.focus);
-        self.tm.focus = setTimeout(function () { var el = document.querySelector(sel); if (el) el.focus(); self.reveal(sel); }, 30);
+        self.tm.focus = setTimeout(function () { var el = document.querySelector(sel); if (el) { el.focus(); if (sel === '[data-edit]' && el.select) el.select(); } self.reveal(sel); }, 30);
       }
       if (st.target && st.target !== ps.target) focus('[data-add-input="' + st.target + '"]');
       if (st.menu && !ps.menu) focus('[data-menu-item]');
       if (st.subAdding && !ps.subAdding) focus('[data-sub-input]');
+      if (st.edit && st.edit !== ps.edit) focus('[data-edit]');
       if (st.theme !== ps.theme || st.accent !== ps.accent || st.fz !== ps.fz) this.applyTheme();
       this.persist();
     }
@@ -182,6 +185,28 @@
     }
     upd(id, patch) {
       this.setState({ items: this.state.items.map(function (i) { return i.id === id ? Object.assign({}, i, patch) : i; }) });
+    }
+
+    /* ---------- 그 자리에서 이름 고치기 (우클릭 메뉴의 수정) ---------- */
+    finishEdit(text) {
+      var ed = this.state.edit; if (!ed) return;
+      var v = (text == null ? '' : String(text)).trim();
+      this.setState({ edit: null });
+      if (!v) return;                                   /* 비우고 끝내면 고치지 않은 것으로 본다 */
+      if (ed.kind === 'item') this.upd(ed.id, { text: v });
+      else {
+        var cur = this.state.items.find(function (i) { return i.id === ed.parent; });
+        if (cur) this.upd(cur.id, { subs: cur.subs.map(function (y) { return y.id === ed.id ? Object.assign({}, y, { text: v }) : y; }) });
+      }
+    }
+    editInput(value) {
+      var self = this;
+      return html`<input class="add-input" aria-label="이름 고치기" data-edit defaultValue=${value}
+        onKeyDown=${function (e) {
+          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); self.setState({ edit: null }); }
+          else if (isEnter(e)) { e.preventDefault(); self.finishEdit(e.target.value); }
+        }}
+        onBlur=${function (e) { if (self.state.edit) self.finishEdit(e.target.value); }} />`;
     }
 
     /* ---------- 할 일 ---------- */
@@ -288,7 +313,7 @@
       this.setState({ opening: true });
       this.tm.open = setTimeout(function () {
         self.setState({ opening: false, openId: i.id, subDraft: '', subAdding: false, dueText: i.due ? i.due.slice(5, 7) + i.due.slice(8, 10) : '' });
-      }, ms(FAST));
+      }, ms(QUICK));
     }
     /* 메모 칸을 손으로 늘리거나 줄였으면 그 높이를 이 할 일에 적어 둔다 */
     keepNoteHeight() {
@@ -305,7 +330,7 @@
       this.setState({ closing: true });
       this.tm.close = setTimeout(function () {
         self.setState(Object.assign({ openId: null, closing: false, returned: true }, after ? after() : {}));
-      }, ms(FAST));
+      }, ms(QUICK));
     }
 
     /* ---------- 창: 끌어 옮기기, 크기 조절 (실제 이동은 호스트가 한다) ---------- */
@@ -325,9 +350,9 @@
       }
       el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
     }
-    openMenu(e, kind, id, w) {
+    openMenu(e, kind, id, w, h) {
       e.preventDefault();
-      this.setState({ menu: { kind: kind, id: id, x: Math.max(6, Math.min(e.clientX, innerWidth - w)), y: Math.max(6, Math.min(e.clientY, innerHeight - 48)) } });
+      this.setState({ menu: { kind: kind, id: id, x: Math.max(6, Math.min(e.clientX, innerWidth - w)), y: Math.max(6, Math.min(e.clientY, innerHeight - (h || 48))) } });
     }
 
     /* ---------- 화면 ---------- */
@@ -338,6 +363,7 @@
       var gone = lv === 2 || lv === 5;
       var doneSubs = i.subs.filter(function (x) { return x.done; }).length;
       var dd = i.due ? dday(i.due) : null;
+      var editing = !!s.edit && s.edit.kind === 'item' && s.edit.id === i.id;
       function toggle(e) {
         if (lv === 1) self.uncomplete(i.id);
         else if (lv) e.target.checked = struck;      /* 애니메이션 중에는 무시하고 표시만 되돌린다 */
@@ -348,18 +374,18 @@
         <div key=${i.id} class=${'row' + (gone ? ' is-gone' : '') + (lv === 4 ? ' grow' : '')}>
           <div class="clip">
             <div class=${'row-main' + (s.drag === i.id ? ' is-dragging' : '') + (s.over === i.id && s.drag !== i.id ? ' is-over' : '')}
-              draggable="true"
-              onContextMenu=${function (e) { self.openMenu(e, 'item', i.id, 88); }}
+              draggable=${editing ? 'false' : 'true'}
+              onContextMenu=${function (e) { if (editing) return; self.openMenu(e, 'item', i.id, 88, 78); }}
               onDragStart=${function (e) { e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', i.id); } catch (x) {} self.setState({ drag: i.id }); }}
               onDragOver=${function (e) { if (!s.drag || i.done) return; e.preventDefault(); e.stopPropagation(); if (s.over !== i.id) self.setState({ over: i.id }); }}
               onDrop=${function (e) { if (!s.drag || i.done) return; e.preventDefault(); e.stopPropagation(); self.move(s.drag, i.g, i.id); }}
               onDragEnd=${function () { self.setState({ drag: null, over: null }); }}>
               <input type="checkbox" aria-label="완료" checked=${struck} onChange=${toggle} />
-              <button class="row-btn" onClick=${function () { self.openDetail(i); }}>
+${editing ? this.editInput(i.text) : html`              <button class="row-btn" onClick=${function () { self.openDetail(i); }}>
                 <span class=${'row-text' + (struck ? ' is-struck' : '')}><span>${i.text}</span></span>
                 ${dd && !i.done ? html`<span class=${'due' + (dd.n < 0 ? ' is-late' : '') + (struck ? ' is-hidden' : '')}>${dd.label}</span>` : null}
                 ${i.subs.length ? html`<span class="subcount">${doneSubs}/${i.subs.length}</span>` : null}
-              </button>
+              </button>`}
             </div>
           </div>
         </div>`;
@@ -369,8 +395,28 @@
       var self = this, s = this.state;
       var open = !s.closed[g.id];
       var adding = s.target === g.id;
-      var cls = 'grp' + (open ? ' is-open' : '') + (s.gLeaving[g.id] ? ' is-leaving' : '') + (s.leaving[g.id] === 4 ? ' grow' : '') + (s.gdrag === g.id ? ' is-dragging' : '');
-      var headCls = 'grp-head' + (s.over === 'g:' + g.id ? ' is-drop' : '') + (s.over === 'gt:' + g.id ? ' is-over-top' : '');
+      var cls = 'grp' + (open ? ' is-open' : '') + (s.gLeaving[g.id] ? ' is-leaving' : '') + (s.leaving[g.id] === 4 ? ' grow' : '') + (s.gdrag === g.id ? ' is-dragging' : '')
+        + (s.over === 'gt:' + g.id ? ' is-over-top' : '') + (s.over === 'gb:' + g.id ? ' is-over-bottom' : '');
+      var headCls = 'grp-head' + (s.over === 'g:' + g.id ? ' is-drop' : '');
+      /* 분류를 끄는 동안에는 분류 전체(이름 줄과 그 안의 할 일)가 놓을 자리다. 위쪽 절반이면 앞, 아래쪽 절반이면 뒤 */
+      function groupOver(e) {
+        if (!s.gdrag) return;
+        e.preventDefault();
+        if (s.gdrag === g.id) { if (s.over) self.setState({ over: null }); return; }
+        var r = e.currentTarget.getBoundingClientRect();
+        var key = (fixed || e.clientY < r.top + r.height / 2 ? 'gt:' : 'gb:') + g.id;
+        if (s.over !== key) self.setState({ over: key });
+      }
+      function groupDrop(e) {
+        if (!s.gdrag) return;
+        e.preventDefault(); e.stopPropagation();
+        var before = fixed ? null : g.id;
+        if (s.over === 'gb:' + g.id) {
+          var nx = s.groups[s.groups.findIndex(function (x) { return x.id === g.id; }) + 1];
+          before = nx ? nx.id : null;
+        }
+        self.moveGroup(s.gdrag, before);
+      }
       /* 분류 줄: 누르면 펼치고(이름은 그대로 고칠 수 있음), 누른 채 끌면 분류 순서를 바꾼다 */
       function headClick(e) {
         if (e.target.closest('button')) return;
@@ -380,21 +426,21 @@
         if (name && document.activeElement !== name) { name.focus(); try { name.setSelectionRange(name.value.length, name.value.length); } catch (x) {} }
       }
       return html`
-        <div key=${g.id} class=${cls}>
+        <div key=${g.id} class=${cls} onDragOver=${groupOver} onDrop=${groupDrop}>
           <div class="clip">
             <div class=${headCls} draggable=${fixed ? 'false' : 'true'} onClick=${headClick}
+              onDblClick=${function (e) { var name = e.currentTarget.querySelector('.grp-name'); if (!fixed && name && !e.target.closest('button')) { name.focus(); name.select(); } }}
               onContextMenu=${function (e) { if (fixed) e.preventDefault(); else self.openMenu(e, 'group', g.id, 206); }}
               onDragStart=${function (e) {
                 if (fixed || e.target.closest('button')) { e.preventDefault(); return; }
+                if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
                 e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', g.id); } catch (x) {}
                 self.setState({ gdrag: g.id, target: null, draft: '' });
               }}
               onDragOver=${function (e) {
-                if (s.gdrag) { if (s.gdrag === g.id) return; e.preventDefault(); if (s.over !== 'gt:' + g.id) self.setState({ over: 'gt:' + g.id }); return; }
                 if (fixed || !s.drag) return; e.preventDefault(); if (s.over !== 'g:' + g.id) self.setState({ over: 'g:' + g.id });
               }}
               onDrop=${function (e) {
-                if (s.gdrag) { e.preventDefault(); self.moveGroup(s.gdrag, fixed ? null : g.id); return; }
                 if (fixed || !s.drag) return; e.preventDefault(); self.move(s.drag, g.id, null);
               }}
               onDragEnd=${function () { self.setState({ gdrag: null, drag: null, over: null }); }}>
@@ -444,8 +490,8 @@
       return html`
         <div class=${'detail' + (s.closing ? ' is-out' : '')}>
           <div class="d-top">
-            <button class="ib" aria-label="목록으로" onClick=${function () { self.closeDetail(); }}>${Icon.back}</button>
-            <span class="d-group">${group ? group.name : ''}</span>
+            <button class="d-back" aria-label="목록으로" onClick=${function () { self.closeDetail(); }}>${Icon.back}<span>${group ? group.name : ''}</span></button>
+            <span class="spacer"></span>
             <button class="d-del" onClick=${function () { self.closeDetail(function () { return { items: self.state.items.filter(function (i) { return i.id !== cur.id; }) }; }); }}>삭제</button>
           </div>
           <input class="d-title" aria-label="할 일 제목" value=${cur.text} onInput=${function (e) { self.upd(cur.id, { text: e.target.value }); }} />
@@ -475,11 +521,18 @@
               <button class="ib sm" aria-label="하위 항목 추가" onClick=${function () { self.setState({ subAdding: true, subDraft: '' }); }}>${Icon.plus(13)}</button>
             </div>
             ${cur.subs.map(function (x) {
+              var editing = !!s.edit && s.edit.kind === 'sub' && s.edit.id === x.id;
+              function toggle() { self.upd(cur.id, { subs: cur.subs.map(function (y) { return y.id === x.id ? Object.assign({}, y, { done: !y.done }) : y; }) }); }
+              if (editing) {
+                return html`
+                  <div key=${x.id} class="sub-row">
+                    <input type="checkbox" aria-label="완료" checked=${x.done} onChange=${toggle} />
+                    ${self.editInput(x.text)}
+                  </div>`;
+              }
               return html`
-                <label key=${x.id} class=${'sub-row' + (x.done ? ' is-done' : '')}>
-                  <input type="checkbox" checked=${x.done} onChange=${function () {
-                    self.upd(cur.id, { subs: cur.subs.map(function (y) { return y.id === x.id ? Object.assign({}, y, { done: !y.done }) : y; }) });
-                  }} />
+                <label key=${x.id} class=${'sub-row' + (x.done ? ' is-done' : '')} onContextMenu=${function (e) { self.openMenu(e, 'sub', x.id, 88, 78); }}>
+                  <input type="checkbox" checked=${x.done} onChange=${toggle} />
                   <span>${x.text}</span>
                 </label>`;
             })}
@@ -534,7 +587,9 @@
           </header>
 
           ${cur ? this.renderDetail(cur) : html`
-            <div class=${'list' + (s.opening ? ' is-out' : s.returned ? ' is-back' : '')}>
+            <div class=${'list' + (s.opening ? ' is-out' : s.returned ? ' is-back' : '')}
+              onDragOver=${function (e) { if (s.gdrag) e.preventDefault(); }}
+              onDrop=${function (e) { if (s.gdrag && e.target === e.currentTarget) { e.preventDefault(); self.moveGroup(s.gdrag, null); } }}>
               ${s.groups.map(function (g) {
                 return self.renderGroup(g, s.items.filter(function (i) { return i.g === g.id && !i.done; }), false);
               })}
@@ -545,7 +600,15 @@
             <div class="menu-layer">
               <button class="menu-back" aria-label="메뉴 닫기" onClick=${function () { self.setState({ menu: null }); }} onContextMenu=${function (e) { e.preventDefault(); self.setState({ menu: null }); }}></button>
               <div class="menu" role="menu" style=${'left:' + menu.x + 'px;top:' + menu.y + 'px'}>
-                <button class="menu-item" role="menuitem" data-menu-item onClick=${function () { if (menu.kind === 'item') self.vanishItem(menu.id); else self.vanishGroup(menu.id); }}>${Icon.trash}${menuLabel}</button>
+${menu.kind === 'group' ? null : html`
+                  <button class="menu-item" role="menuitem" data-menu-item onClick=${function () {
+                    self.setState({ menu: null, edit: menu.kind === 'item' ? { kind: 'item', id: menu.id } : { kind: 'sub', id: menu.id, parent: cur ? cur.id : null } });
+                  }}>${Icon.pencil}수정</button>`}
+                <button class="menu-item is-danger" role="menuitem" data-menu-item=${menu.kind === 'group' ? true : null} onClick=${function () {
+                  if (menu.kind === 'item') self.vanishItem(menu.id);
+                  else if (menu.kind === 'sub') { if (cur) self.upd(cur.id, { subs: cur.subs.filter(function (y) { return y.id !== menu.id; }) }); self.setState({ menu: null }); }
+                  else self.vanishGroup(menu.id);
+                }}>${Icon.trash}${menuLabel}</button>
               </div>
             </div>` : null}
 
