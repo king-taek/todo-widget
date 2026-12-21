@@ -16,6 +16,8 @@ $DataFile = Join-Path $DataDir 'todo.json'
 $WindowFile = Join-Path $DataDir 'window.json'
 $LogFile = Join-Path $DataDir 'host.log'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding $false
+$Utf8Bom = New-Object System.Text.UTF8Encoding $true
+$DoneDir = Join-Path $DataDir 'done'
 
 if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir -Force | Out-Null }
 
@@ -316,6 +318,70 @@ function Save-Data([string]$json) {
     }
 }
 
+# ---------- 완료 기록: 완료할 때마다 달별 파일(done\2026-12.md)에 날짜 제목 아래 한 줄씩 적는다 ----------
+function Get-DoneLine($m) {
+    $line = '- ' + [string]$m.time + ' ' + ([string]$m.text -replace '[\r\n]+', ' ').Trim()
+    if ($m.group) { $line += ' [' + ([string]$m.group -replace '[\r\n]+', ' ').Trim() + ']' }
+    return $line
+}
+function Add-DoneRecord($m) {
+    try {
+        $date = [string]$m.date
+        if ($date -notmatch '^\d{4}-\d{2}-\d{2}$') { return }
+        if (-not (Test-Path -LiteralPath $DoneDir)) { New-Item -ItemType Directory -Path $DoneDir -Force | Out-Null }
+        $file = Join-Path $DoneDir ($date.Substring(0, 7) + '.md')
+        $add = ''
+        $hasDay = $false
+        if (Test-Path -LiteralPath $file) {
+            $existing = [System.IO.File]::ReadAllText($file, [System.Text.Encoding]::UTF8)
+            $hasDay = $existing.Contains('## ' + $date)
+            if ($existing.Length -gt 0 -and -not $existing.EndsWith("`n")) { $add += "`r`n" }
+            if (-not $hasDay -and $existing.Trim().Length -gt 0) { $add += "`r`n" }
+        }
+        if (-not $hasDay) {
+            $head = '## ' + $date
+            if ($m.dow) { $head += ' (' + [string]$m.dow + ')' }
+            $add += $head + "`r`n"
+        }
+        $add += (Get-DoneLine $m) + "`r`n"
+        [System.IO.File]::AppendAllText($file, $add, $Utf8Bom)
+    } catch {
+        Write-Log ('done record failed: ' + $_.Exception.Message)
+    }
+}
+function Remove-DoneRecord($m) {
+    try {
+        $date = [string]$m.date
+        if ($date -notmatch '^\d{4}-\d{2}-\d{2}$') { return }
+        $file = Join-Path $DoneDir ($date.Substring(0, 7) + '.md')
+        if (-not (Test-Path -LiteralPath $file)) { return }
+        $lines = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($l in [System.IO.File]::ReadAllLines($file, [System.Text.Encoding]::UTF8)) { $lines.Add($l) }
+        $idx = $lines.LastIndexOf((Get-DoneLine $m))
+        if ($idx -lt 0) { return }
+        $lines.RemoveAt($idx)
+        # 그 날짜에 남은 줄이 없으면 날짜 제목도 지운다
+        $nextIsEntry = ($idx -lt $lines.Count) -and $lines[$idx].StartsWith('- ')
+        if ($idx -gt 0 -and $lines[$idx - 1].StartsWith('## ') -and -not $nextIsEntry) {
+            $lines.RemoveAt($idx - 1)
+            if ($idx - 2 -ge 0 -and $lines[$idx - 2].Trim() -eq '') { $lines.RemoveAt($idx - 2) }
+        }
+        [System.IO.File]::WriteAllLines($file, $lines.ToArray(), $Utf8Bom)
+    } catch {
+        Write-Log ('done record removal failed: ' + $_.Exception.Message)
+    }
+}
+function Open-DoneFolder {
+    try {
+        if (-not (Test-Path -LiteralPath $DoneDir)) { New-Item -ItemType Directory -Path $DoneDir -Force | Out-Null }
+        $file = Join-Path $DoneDir ((Get-Date -Format 'yyyy-MM') + '.md')
+        if (Test-Path -LiteralPath $file) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"' + $file + '"') }
+        else { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $DoneDir + '"') }
+    } catch {
+        Write-Log ('open done folder failed: ' + $_.Exception.Message)
+    }
+}
+
 function Send-ToPage([string]$json) {
     try { if ($wv.CoreWebView2) { $wv.CoreWebView2.PostWebMessageAsJson($json) } } catch { Write-Log ('post failed: ' + $_.Exception.Message) }
 }
@@ -423,6 +489,9 @@ function Receive-Message([string]$json) {
         }
         'pin' { $script:Pinned = [bool]$m.value; $form.TopMost = $script:Pinned }
         'hide' { Hide-Window }
+        'done' { Add-DoneRecord $m }
+        'undone' { Remove-DoneRecord $m }
+        'openDone' { Open-DoneFolder }
         'dragStart' { Start-Drag 'drag' }
         'resizeStart' { Start-Drag 'resize' }
         'dragEnd' { Stop-Drag }
@@ -483,6 +552,7 @@ $miToggle = New-Object System.Windows.Forms.ToolStripMenuItem('열기 / 숨기�
 $miTheme = New-Object System.Windows.Forms.ToolStripMenuItem('테마')
 $miLight = New-Object System.Windows.Forms.ToolStripMenuItem('밝게')
 $miDark = New-Object System.Windows.Forms.ToolStripMenuItem('어둡게')
+$miDone = New-Object System.Windows.Forms.ToolStripMenuItem('완료 기록 폴더 열기')
 $miUpdate = New-Object System.Windows.Forms.ToolStripMenuItem('업데이트 확인')
 $miRestart = New-Object System.Windows.Forms.ToolStripMenuItem('업데이트 적용 (다시 시작)')
 $miRestart.Visible = $false
@@ -491,6 +561,7 @@ $miQuit = New-Object System.Windows.Forms.ToolStripMenuItem('종료')
 [void]$miTheme.DropDownItems.Add($miDark)
 [void]$menu.Items.Add($miToggle)
 [void]$menu.Items.Add($miTheme)
+[void]$menu.Items.Add($miDone)
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 [void]$menu.Items.Add($miUpdate)
 [void]$menu.Items.Add($miRestart)
@@ -521,6 +592,7 @@ function Exit-App {
 }
 
 $miToggle.add_Click({ Switch-Window })
+$miDone.add_Click({ Open-DoneFolder })
 $miLight.add_Click({ Set-Theme 'light' })
 $miDark.add_Click({ Set-Theme 'dark' })
 $miQuit.add_Click({ Exit-App })

@@ -17,7 +17,7 @@ To-do 위젯. Windows 에서 `run_todo.bat` 으로 실행하는 작은 할 일 �
 ## 구조 한눈에
 
 - `app/web/app.js`: 화면 전체. Preact 컴포넌트 하나(`App`). 호스트와는 `window.chrome.webview` 메시지로만 주고받는다.
-  - 화면 → 호스트: `ready`, `save`, `opacity`, `pin`, `hide`, `dragStart`/`dragEnd`, `resizeStart`/`resizeEnd`
+  - 화면 → 호스트: `ready`, `save`, `opacity`, `pin`, `hide`, `dragStart`/`dragEnd`, `resizeStart`/`resizeEnd`, `done`/`undone`(완료 기록 한 줄 추가/삭제), `openDone`
   - 호스트 → 화면: `init`(저장된 내용, 버전, 업데이트 확인 결과), `theme`
 - `app/host.ps1`: 창과 트레이, 파일 저장, 업데이트. 화면 내용은 모른다. 받은 JSON 을 그대로 파일에 쓴다.
 - 완료·해제·삭제 애니메이션은 `state.leaving[id]` 의 단계 번호로 움직인다 (`app.js` 생성자 주석 참고).

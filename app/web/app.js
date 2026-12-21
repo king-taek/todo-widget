@@ -40,6 +40,12 @@
   function clampFz(v) { v = Math.round((Number(v) || 100) / FZ_STEP) * FZ_STEP; return Math.min(FZ_MAX, Math.max(FZ_MIN, v)); }
   /* 완료한 시각. 날짜별 기록에 쓴다 */
   function stamp() { var d = new Date(); return dayKey() + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  var DOW = ['일', '월', '화', '수', '목', '금', '토'];
+  /* 완료 기록 파일에 적을 한 줄의 재료. 해제할 때 같은 줄을 찾아 지우려고 할 일에도 남겨 둔다 */
+  function doneRecord(at, text, group) {
+    var a = at.slice(0, 10).split('-').map(Number);
+    return { date: at.slice(0, 10), time: at.slice(11, 16), dow: DOW[new Date(a[0], a[1] - 1, a[2]).getDay()], text: text, group: group || '' };
+  }
   function isEnter(e) { return e.key === 'Enter' && !e.isComposing && e.keyCode !== 229; }
 
   var DEFAULTS = {
@@ -54,7 +60,7 @@
     if (!o.closed || typeof o.closed !== 'object') o.closed = {};
     if (!(DONE in o.closed)) o.closed = Object.assign({}, o.closed, { __done: true });
     o.items = o.items.map(function (i) {
-      return { id: String(i.id), g: i.g, text: String(i.text || ''), done: !!i.done, note: i.note || '', due: i.due || '', mail: i.mail || '', subs: Array.isArray(i.subs) ? i.subs : [], noteH: Number(i.noteH) || 0, doneAt: i.doneAt || '' };
+      return { id: String(i.id), g: i.g, text: String(i.text || ''), done: !!i.done, note: i.note || '', due: i.due || '', mail: i.mail || '', subs: Array.isArray(i.subs) ? i.subs : [], noteH: Number(i.noteH) || 0, doneAt: i.doneAt || '', doneRec: i.doneRec && typeof i.doneRec === 'object' ? i.doneRec : null };
     });
     o.op = Math.min(100, Math.max(30, Number(o.op) || 100));
     o.theme = o.theme === 'dark' ? 'dark' : 'light';
@@ -74,6 +80,7 @@
     minus: html`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 12h12" /></svg>`,
     back: html`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6" /></svg>`,
     trash: html`<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3" /></svg>`,
+    folder: html`<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>`,
     grip: html`<svg aria-hidden="true" width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M9 3L3 9M9 6.5L6.5 9" /></svg>`,
     chev: function (closed) { return html`<svg class=${'chev' + (closed ? ' is-closed' : '')} aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>`; }
   };
@@ -190,7 +197,20 @@
     land(id, done) {
       var st = this.state;
       function home(x) { return done || st.groups.some(function (g) { return g.id === x.g; }) || !st.groups.length ? x.g : st.groups[0].id; }
-      this.setState({ leaving: this.phase(id, 4), items: st.items.map(function (x) { return x.id === id ? Object.assign({}, x, { done: done, g: home(x), doneAt: done ? (x.doneAt || stamp()) : '' }) : x; }) });
+      var cur = st.items.find(function (x) { return x.id === id; });
+      var rec = null;
+      if (cur && done) {
+        /* 완료가 확정된 순간에 날짜별 기록 파일에 한 줄 적는다 */
+        var grp = st.groups.find(function (g) { return g.id === cur.g; });
+        rec = doneRecord(cur.doneAt || stamp(), cur.text, grp ? grp.name : '');
+        Host.post(Object.assign({ type: 'done' }, rec));
+      } else if (cur && cur.doneRec) {
+        /* 완료를 해제하면 적어 둔 줄을 지운다 */
+        Host.post(Object.assign({ type: 'undone' }, cur.doneRec));
+      }
+      this.setState({ leaving: this.phase(id, 4), items: st.items.map(function (x) {
+        return x.id === id ? Object.assign({}, x, { done: done, g: home(x), doneAt: done ? (x.doneAt || stamp()) : '', doneRec: rec }) : x;
+      }) });
       this.grow(id);
     }
     complete(id) {
@@ -382,6 +402,7 @@
               <input class="grp-name" aria-label="분류 이름" readOnly=${fixed} tabIndex=${fixed ? -1 : 0} value=${g.name}
                 onKeyDown=${function (e) { if (isEnter(e) || e.key === 'Escape') { e.preventDefault(); e.target.blur(); } }}
                 onInput=${function (e) { var v = e.target.value; self.setState({ groups: s.groups.map(function (x) { return x.id === g.id ? { id: x.id, name: v } : x; }) }); }} />
+              ${fixed && Host.real ? html`<button class="ib sm" aria-label="완료 기록 폴더 열기" onClick=${function () { Host.post({ type: 'openDone' }); }}>${Icon.folder}</button>` : null}
               ${fixed ? null : html`<button class="ib sm" aria-label="이 분류에 할 일 추가" onClick=${function () { self.toggleGroup(g.id, false); self.setState({ target: g.id, draft: '' }); }}>${Icon.plus(13)}</button>`}
             </div>
             <div class="grp-body">
