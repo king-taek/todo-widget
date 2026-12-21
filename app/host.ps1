@@ -4,6 +4,7 @@
 param([string]$Root)
 
 $ErrorActionPreference = 'Stop'
+$script:Watch = [System.Diagnostics.Stopwatch]::StartNew()
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $Root) { $Root = Split-Path -Parent $AppDir }
 $Root = $Root.TrimEnd('\')
@@ -77,26 +78,40 @@ function Restart-ViaLauncher {
 }
 
 # ---------- 켤 때 업데이트: 창을 띄우기 전에 최신 커밋을 확인하고, 새 버전이면 받아서 바로 적용한다 ----------
-# 빨라야 하므로 확인은 2.5초, 받기는 8초까지만 기다린다. 넘기면 지금 버전으로 켜고 뒤에서 다시 시도한다.
+# 빨라야 하므로 확인 요청은 맨 먼저 보내 두고, 그 사이에 다른 준비(선명도 설정, 창 부품 불러오기)를 한다.
+# 답은 시작 후 2초까지만 기다리고, 받기는 8초까지만 기다린다. 넘기면 지금 버전으로 켜고 뒤에서 다시 시도한다.
 $script:StartupChecked = $false
-function Update-AtStartup {
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    $sha = ''
+$script:CheckResult = 'none'
+$script:CheckTask = $null
+$script:CheckClient = $null
+function Start-StartupCheck {
     try {
         [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
-        $wc = New-WebClient
-        $task = $wc.DownloadStringTaskAsync((New-Object System.Uri(('https://github.com/{0}/commits/{1}.atom' -f $Repo, $Branch))))
-        if ($task.Wait(2500)) {
-            $m = [regex]::Match([string]$task.Result, 'Commit/([0-9a-f]{40})')
-            if ($m.Success) { $sha = $m.Groups[1].Value }
-        } else {
-            try { $wc.CancelAsync() } catch {}
+        $script:CheckClient = New-WebClient
+        $script:CheckTask = $script:CheckClient.DownloadStringTaskAsync((New-Object System.Uri(('https://github.com/{0}/commits/{1}.atom' -f $Repo, $Branch))))
+    } catch {
+        Write-Log ('startup check could not start: ' + $_.Exception.Message)
+    }
+}
+function Update-AtStartup {
+    $watch = $script:Watch
+    $sha = ''
+    try {
+        if ($script:CheckTask) {
+            $left = [int][Math]::Max(200, 2000 - $watch.ElapsedMilliseconds)
+            if ($script:CheckTask.Wait($left)) {
+                $m = [regex]::Match([string]$script:CheckTask.Result, 'Commit/([0-9a-f]{40})')
+                if ($m.Success) { $sha = $m.Groups[1].Value }
+            } else {
+                try { $script:CheckClient.CancelAsync() } catch {}
+            }
         }
     } catch {
         Write-Log ('startup check failed: ' + $_.Exception.Message)
     }
     if (-not $sha) { Write-Log ('startup check: no answer after ' + $watch.ElapsedMilliseconds + ' ms'); return $false }
     $script:StartupChecked = $true
+    $script:CheckResult = 'latest'
     $local = Read-FirstLine $ShaFile
     if (-not $local) {
         # 처음 설치한 폴더는 방금 받은 것이므로 지금의 최신으로 본다
@@ -105,6 +120,7 @@ function Update-AtStartup {
     }
     if ($local -eq $sha) { Write-Log ('startup check: up to date, ' + $watch.ElapsedMilliseconds + ' ms'); return $false }
     if ((Read-FirstLine $SkipFile) -eq $sha) { return $false }
+    $script:CheckResult = 'none'
     try {
         $zip = Join-Path $env:TEMP ('todo-widget-' + $sha.Substring(0, 8) + '.zip')
         $wc2 = New-WebClient
@@ -125,35 +141,69 @@ function Update-AtStartup {
     }
 }
 if (-not $env:TODO_WIDGET_SKIP_STARTUP_UPDATE) {
-    if (Update-AtStartup) {
-        Restart-ViaLauncher
-        return
-    }
+    Start-StartupCheck
 } else {
+    # 방금 새 버전으로 바꾸고 다시 뜬 경우
     $script:StartupChecked = $true
+    $script:CheckResult = 'updated'
 }
 
 # ---------- 선택 기능: 선명한 글자(DPI)와 둥근 모서리. 막혀 있으면 건너뛴다 ----------
-$script:HasNative = $false
-try {
-    Add-Type -Namespace TodoWidget -Name Native -MemberDefinition @'
-[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
-[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+$NativeSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace TodoWidget {
+    public static class Native {
+        [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+        [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+    }
+}
 '@
-    $script:HasNative = $true
+# 한 번 만든 것을 저장해 두고 다음부터는 그대로 불러온다. 켤 때마다 새로 만들면 1초쯤 더 걸린다.
+$NativeDll = Join-Path $env:LOCALAPPDATA 'TodoWidget\native-1.dll'
+function Import-Native {
+    if (Test-Path -LiteralPath $NativeDll) {
+        try { Add-Type -Path $NativeDll; return $true }
+        catch {
+            Write-Log ('saved native helper not usable: ' + $_.Exception.Message)
+            try { Remove-Item -LiteralPath $NativeDll -Force } catch {}
+        }
+    }
+    try {
+        $dir = Split-Path -Parent $NativeDll
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        Add-Type -TypeDefinition $NativeSource -OutputAssembly $NativeDll
+        Add-Type -Path $NativeDll
+        return $true
+    } catch {
+        Write-Log ('native helper could not be saved: ' + $_.Exception.Message)
+    }
+    try { Add-Type -TypeDefinition $NativeSource; return $true }
+    catch { Write-Log ('native helpers unavailable: ' + $_.Exception.Message) }
+    return $false
+}
+$script:HasNative = Import-Native
+if ($script:HasNative) {
     try {
         if (-not [TodoWidget.Native]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][TodoWidget.Native]::SetProcessDPIAware() }
     } catch {
         try { [void][TodoWidget.Native]::SetProcessDPIAware() } catch {}
     }
-} catch {
-    Write-Log ('native helpers unavailable: ' + $_.Exception.Message)
 }
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
+
+# 여기까지 오는 동안 업데이트 확인 답이 왔을 것이다. 새 버전이면 받아서 교체하고 다시 띄운다.
+# 이 아래에서 WebView2 DLL 을 불러오면 app 폴더를 바꿀 수 없으므로, 반드시 그 전에 끝낸다.
+if (-not $env:TODO_WIDGET_SKIP_STARTUP_UPDATE) {
+    if (Update-AtStartup) {
+        Restart-ViaLauncher
+        return
+    }
+}
 
 # ---------- WebView2 ----------
 $Lib = Join-Path $AppDir 'lib'
@@ -346,14 +396,25 @@ function Start-Drag([string]$kind) {
 
 # ---------- 화면에서 온 메시지 ----------
 $script:PageReady = $false
+$script:Version = ''
+try {
+    $v = [string](([System.IO.File]::ReadAllText((Join-Path $AppDir 'version.json')) | ConvertFrom-Json).version)
+    $script:Version = ($v -replace '[^0-9A-Za-z\.\-]', '')
+} catch {}
 function Receive-Message([string]$json) {
     try { $m = $json | ConvertFrom-Json } catch { return }
     switch ([string]$m.type) {
         'ready' {
             $data = 'null'
             if ($script:DataText) { $data = $script:DataText }
-            Send-ToPage ('{"type":"init","data":' + $data + '}')
-            if (-not $script:PageReady) { $script:PageReady = $true; Show-Window }
+            $shaShort = Read-FirstLine $ShaFile
+            if ($shaShort.Length -gt 7) { $shaShort = $shaShort.Substring(0, 7) }
+            Send-ToPage ('{"type":"init","data":' + $data + ',"version":"' + $script:Version + '","sha":"' + $shaShort + '","check":"' + $script:CheckResult + '"}')
+            if (-not $script:PageReady) {
+                $script:PageReady = $true
+                Show-Window
+                Write-Log ('window shown ' + $script:Watch.ElapsedMilliseconds + ' ms after start')
+            }
         }
         'save' { Save-Data ([string]$m.json) }
         'opacity' {

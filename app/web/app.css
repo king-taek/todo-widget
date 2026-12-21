@@ -25,9 +25,9 @@
 
   /* 크기 */
   --h-bar: 36px;
-  --h-group: calc(30px * var(--fz));
-  --h-row: calc(32px * var(--fz));
-  --h-line: calc(26px * var(--fz));
+  --h-group: calc(28px * var(--fz));
+  --h-row: calc(28px * var(--fz));
+  --h-line: calc(24px * var(--fz));
   --sz-icon: 28px;
   --sz-icon-sm: 24px;
   --sz-check: 18px;
@@ -116,15 +116,20 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .list.is-back { animation: in-left var(--d-base) var(--ease-out); }
 
 /* 분류 */
-.grp { display: grid; grid-template-rows: 1fr; margin-top: var(--sp-4); }
+.grp { display: grid; grid-template-rows: 1fr; margin-top: var(--sp-3); }
+.grp.is-dragging { opacity: .35; }
 .grp.is-leaving { grid-template-rows: 0fr; opacity: 0; margin-top: 0; transition: grid-template-rows var(--d-slow) var(--ease), margin-top var(--d-slow) var(--ease), opacity var(--d-base) var(--ease-in); }
 .clip { min-height: 0; overflow: hidden; }
 .grp-head { display: flex; align-items: center; height: var(--h-group); border-radius: var(--r-md); transition: background var(--d-fast) var(--ease); }
 .grp-head.is-drop { background: var(--hov); }
+.grp-head.is-over-top { box-shadow: inset 0 2px 0 var(--ac); }
+.grp-head[draggable=true] { cursor: grab; }
 .chev { transition: transform var(--d-base) var(--ease); }
 .chev.is-closed { transform: rotate(-90deg); }
 .grp-name { flex: 1; min-width: 0; font-size: var(--fs-head); font-weight: 700; height: var(--h-line); border-radius: var(--r-sm); padding: 0 var(--sp-1); }
-.grp-name[readonly] { cursor: default; }
+/* 이름은 평소에는 누름을 줄 전체에 넘기고(펼치기, 끌기), 고치는 동안에만 직접 받는다 */
+.grp-name { pointer-events: none; }
+.grp-name:focus { pointer-events: auto; cursor: text; }
 .grp-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--d-base) var(--ease); }
 .grp-inner { min-height: 0; overflow: hidden; display: flex; flex-direction: column; opacity: 0; transform: translateY(-6px); visibility: hidden; transition: opacity var(--d-base) var(--ease), transform var(--d-base) var(--ease), visibility 0s linear var(--d-base); }
 .grp.is-open .grp-body { grid-template-rows: 1fr; transition-duration: var(--d-slow); }
@@ -137,7 +142,7 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .row-main { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--h-row); padding: 0 var(--sp-1) 0 var(--sp-3); cursor: grab; transition: opacity var(--d-fast) var(--ease), box-shadow var(--d-fast) var(--ease); }
 .row-main.is-dragging { opacity: .35; }
 .row-main.is-over { box-shadow: inset 0 2px 0 var(--ac); }
-.row-btn { flex: 1; min-width: 0; min-height: calc(28px * var(--fz)); text-align: left; padding: var(--sp-1) var(--sp-3); display: flex; align-items: center; gap: var(--sp-3); border-radius: var(--r-sm); }
+.row-btn { flex: 1; min-width: 0; min-height: calc(24px * var(--fz)); text-align: left; padding: var(--sp-1) var(--sp-3); display: flex; align-items: center; gap: var(--sp-3); border-radius: var(--r-sm); }
 .row-text { flex: 1; min-width: 0; line-height: 1.35; overflow-wrap: anywhere; transition: color var(--d-slow) var(--ease); }
 .row-text > span { background: linear-gradient(currentColor, currentColor) no-repeat 0 55% / 0% 1.5px; -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background-size var(--d-slow) var(--ease); }
 .row-text.is-struck { color: var(--mut); }
@@ -186,7 +191,9 @@ textarea.fld { resize: vertical; line-height: 1.5; min-height: 56px; }
 .menu-item:active { transform: scale(.96); }
 
 /* 설정: 맨 위 줄의 설정 버튼 아래에 뜬다 */
-.settings { right: var(--sp-3); top: calc(var(--h-bar) - var(--sp-1)); display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-5); }
+.settings { right: var(--sp-3); top: calc(var(--h-bar) - var(--sp-1)); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-5); }
+.settings-row { display: flex; align-items: center; gap: var(--sp-2); }
+.settings-note { font-size: 11px; color: var(--sub); padding: var(--sp-2) var(--sp-4) var(--sp-2) 0; white-space: nowrap; }
 /* 설정 창 자체는 글자 크기를 따라 커지지 않는다. 누르는 동안 버튼이 움직이면 안 되기 때문이다 */
 .settings-label { font-size: 12px; color: var(--sub); margin-right: var(--sp-4); white-space: nowrap; }
 .settings-value { min-width: 44px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }

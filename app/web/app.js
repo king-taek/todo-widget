@@ -38,6 +38,8 @@
   /* 글자 크기: 90% ~ 150%, 10% 단위 */
   var FZ_MIN = 90, FZ_MAX = 150, FZ_STEP = 10;
   function clampFz(v) { v = Math.round((Number(v) || 100) / FZ_STEP) * FZ_STEP; return Math.min(FZ_MAX, Math.max(FZ_MIN, v)); }
+  /* 완료한 시각. 날짜별 기록에 쓴다 */
+  function stamp() { var d = new Date(); return dayKey() + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
   function isEnter(e) { return e.key === 'Enter' && !e.isComposing && e.keyCode !== 229; }
 
   var DEFAULTS = {
@@ -52,7 +54,7 @@
     if (!o.closed || typeof o.closed !== 'object') o.closed = {};
     if (!(DONE in o.closed)) o.closed = Object.assign({}, o.closed, { __done: true });
     o.items = o.items.map(function (i) {
-      return { id: String(i.id), g: i.g, text: String(i.text || ''), done: !!i.done, note: i.note || '', due: i.due || '', mail: i.mail || '', subs: Array.isArray(i.subs) ? i.subs : [] };
+      return { id: String(i.id), g: i.g, text: String(i.text || ''), done: !!i.done, note: i.note || '', due: i.due || '', mail: i.mail || '', subs: Array.isArray(i.subs) ? i.subs : [], noteH: Number(i.noteH) || 0, doneAt: i.doneAt || '' };
     });
     o.op = Math.min(100, Math.max(30, Number(o.op) || 100));
     o.theme = o.theme === 'dark' ? 'dark' : 'light';
@@ -87,7 +89,7 @@
         groups: d.groups, items: d.items, closed: d.closed, op: d.op, pinned: d.pinned !== false, theme: d.theme, accent: d.accent, fz: d.fz, settings: false,
         openId: null, target: null, draft: '', subDraft: '', dueText: '', subAdding: false, menu: null,
         /* 진행 중인 애니메이션 단계. 1 줄 긋고 대기, 2 접히는 중(완료), 3 줄 걷고 대기, 5 접히는 중(해제), 4 자리 벌어지며 등장, 6 완료 취소 */
-        leaving: {}, gLeaving: {}, closing: false, returned: false, opening: false, drag: null, over: null, day: dayKey()
+        leaving: {}, gLeaving: {}, closing: false, returned: false, opening: false, drag: null, gdrag: null, over: null, day: dayKey()
       };
       this.lastRefs = this.refs();
     }
@@ -188,12 +190,12 @@
     land(id, done) {
       var st = this.state;
       function home(x) { return done || st.groups.some(function (g) { return g.id === x.g; }) || !st.groups.length ? x.g : st.groups[0].id; }
-      this.setState({ leaving: this.phase(id, 4), items: st.items.map(function (x) { return x.id === id ? Object.assign({}, x, { done: done, g: home(x) }) : x; }) });
+      this.setState({ leaving: this.phase(id, 4), items: st.items.map(function (x) { return x.id === id ? Object.assign({}, x, { done: done, g: home(x), doneAt: done ? (x.doneAt || stamp()) : '' }) : x; }) });
       this.grow(id);
     }
     complete(id) {
-      var self = this;
-      this.setState({ leaving: this.phase(id, 1) });
+      var self = this, at = stamp();
+      this.setState({ leaving: this.phase(id, 1), items: this.state.items.map(function (x) { return x.id === id ? Object.assign({}, x, { doneAt: at }) : x; }) });
       this.tm[id] = setTimeout(function () {
         self.setState({ leaving: self.phase(id, 2) });
         self.tm[id] = setTimeout(function () { self.land(id, true); }, ms(SLOW));
@@ -210,7 +212,7 @@
     uncomplete(id) {
       var self = this;
       clearTimeout(this.tm[id]);
-      this.setState({ leaving: this.phase(id, 6) });
+      this.setState({ leaving: this.phase(id, 6), items: this.state.items.map(function (x) { return x.id === id ? Object.assign({}, x, { doneAt: '' }) : x; }) });
       this.tm[id] = setTimeout(function () { self.setState({ leaving: self.phase(id, 0) }); }, ms(SLOW));
     }
     vanishItem(id) {
@@ -238,6 +240,15 @@
       this.setState({ groups: this.state.groups.concat([{ id: id, name: '새 분류' }]), target: id, draft: '', leaving: this.phase(id, 4) });
       this.grow(id);
     }
+    moveGroup(id, beforeId) {
+      var g = this.state.groups.find(function (x) { return x.id === id; });
+      if (!g || id === beforeId) { this.setState({ gdrag: null, over: null }); return; }
+      var rest = this.state.groups.filter(function (x) { return x.id !== id; });
+      var at = beforeId ? rest.findIndex(function (x) { return x.id === beforeId; }) : -1;
+      if (at < 0) rest.push(g); else rest.splice(at, 0, g);
+      this.setState({ groups: rest, gdrag: null, over: null, leaving: this.phase(id, 4) });
+      this.grow(id);
+    }
     toggleGroup(id, closed) {
       var c = Object.assign({}, this.state.closed); c[id] = closed;
       this.setState({ closed: c });
@@ -259,8 +270,18 @@
         self.setState({ opening: false, openId: i.id, subDraft: '', subAdding: false, dueText: i.due ? i.due.slice(5, 7) + i.due.slice(8, 10) : '' });
       }, ms(FAST));
     }
+    /* 메모 칸을 손으로 늘리거나 줄였으면 그 높이를 이 할 일에 적어 둔다 */
+    keepNoteHeight() {
+      var el = document.querySelector('.detail textarea'), id = this.state.openId;
+      if (!el || !id) return;
+      var cur = this.state.items.find(function (i) { return i.id === id; });
+      if (!cur) return;
+      var h = el.offsetHeight;
+      if (h && (cur.noteH || el.style.height) && Math.abs(h - (cur.noteH || 0)) > 1) this.upd(id, { noteH: h });
+    }
     closeDetail(after) {
       var self = this;
+      this.keepNoteHeight();
       this.setState({ closing: true });
       this.tm.close = setTimeout(function () {
         self.setState(Object.assign({ openId: null, closing: false, returned: true }, after ? after() : {}));
@@ -328,16 +349,38 @@
       var self = this, s = this.state;
       var open = !s.closed[g.id];
       var adding = s.target === g.id;
-      var cls = 'grp' + (open ? ' is-open' : '') + (s.gLeaving[g.id] ? ' is-leaving' : '') + (s.leaving[g.id] === 4 ? ' grow' : '');
+      var cls = 'grp' + (open ? ' is-open' : '') + (s.gLeaving[g.id] ? ' is-leaving' : '') + (s.leaving[g.id] === 4 ? ' grow' : '') + (s.gdrag === g.id ? ' is-dragging' : '');
+      var headCls = 'grp-head' + (s.over === 'g:' + g.id ? ' is-drop' : '') + (s.over === 'gt:' + g.id ? ' is-over-top' : '');
+      /* 분류 줄: 누르면 펼치고(이름은 그대로 고칠 수 있음), 누른 채 끌면 분류 순서를 바꾼다 */
+      function headClick(e) {
+        if (e.target.closest('button')) return;
+        if (fixed) { self.toggleGroup(g.id, open); return; }
+        if (!open) self.toggleGroup(g.id, false);
+        var name = e.currentTarget.querySelector('.grp-name');
+        if (name && document.activeElement !== name) { name.focus(); try { name.setSelectionRange(name.value.length, name.value.length); } catch (x) {} }
+      }
       return html`
         <div key=${g.id} class=${cls}>
           <div class="clip">
-            <div class=${'grp-head' + (s.over === 'g:' + g.id ? ' is-drop' : '')}
+            <div class=${headCls} draggable=${fixed ? 'false' : 'true'} onClick=${headClick}
               onContextMenu=${function (e) { if (fixed) e.preventDefault(); else self.openMenu(e, 'group', g.id, 206); }}
-              onDragOver=${function (e) { if (fixed || !s.drag) return; e.preventDefault(); if (s.over !== 'g:' + g.id) self.setState({ over: 'g:' + g.id }); }}
-              onDrop=${function (e) { if (fixed || !s.drag) return; e.preventDefault(); self.move(s.drag, g.id, null); }}>
+              onDragStart=${function (e) {
+                if (fixed || e.target.closest('button')) { e.preventDefault(); return; }
+                e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', g.id); } catch (x) {}
+                self.setState({ gdrag: g.id, target: null, draft: '' });
+              }}
+              onDragOver=${function (e) {
+                if (s.gdrag) { if (s.gdrag === g.id) return; e.preventDefault(); if (s.over !== 'gt:' + g.id) self.setState({ over: 'gt:' + g.id }); return; }
+                if (fixed || !s.drag) return; e.preventDefault(); if (s.over !== 'g:' + g.id) self.setState({ over: 'g:' + g.id });
+              }}
+              onDrop=${function (e) {
+                if (s.gdrag) { e.preventDefault(); self.moveGroup(s.gdrag, fixed ? null : g.id); return; }
+                if (fixed || !s.drag) return; e.preventDefault(); self.move(s.drag, g.id, null);
+              }}
+              onDragEnd=${function () { self.setState({ gdrag: null, drag: null, over: null }); }}>
               <button class="ib sm" aria-label="분류 접기 또는 펴기" aria-expanded=${open} onClick=${function () { self.toggleGroup(g.id, open); }}>${Icon.chev(!open)}</button>
-              <input class="grp-name" aria-label="분류 이름" readOnly=${fixed} value=${g.name}
+              <input class="grp-name" aria-label="분류 이름" readOnly=${fixed} tabIndex=${fixed ? -1 : 0} value=${g.name}
+                onKeyDown=${function (e) { if (isEnter(e) || e.key === 'Escape') { e.preventDefault(); e.target.blur(); } }}
                 onInput=${function (e) { var v = e.target.value; self.setState({ groups: s.groups.map(function (x) { return x.id === g.id ? { id: x.id, name: v } : x; }) }); }} />
               ${fixed ? null : html`<button class="ib sm" aria-label="이 분류에 할 일 추가" onClick=${function () { self.toggleGroup(g.id, false); self.setState({ target: g.id, draft: '' }); }}>${Icon.plus(13)}</button>`}
             </div>
@@ -386,7 +429,9 @@
           </div>
           <input class="d-title" aria-label="할 일 제목" value=${cur.text} onInput=${function (e) { self.upd(cur.id, { text: e.target.value }); }} />
           <label class="lbl">메모
-            <textarea class="fld" rows="3" value=${cur.note} onInput=${function (e) { self.upd(cur.id, { note: e.target.value }); }}></textarea>
+            <textarea class="fld" rows="3" value=${cur.note} style=${cur.noteH ? 'height:' + cur.noteH + 'px' : ''}
+              onInput=${function (e) { self.upd(cur.id, { note: e.target.value }); }}
+              onPointerUp=${function () { self.keepNoteHeight(); }} onBlur=${function () { self.keepNoteHeight(); }}></textarea>
           </label>
           <div class="two">
             <label class="lbl">마감일
@@ -444,7 +489,7 @@
     render() {
       var self = this, s = this.state;
       var cur = s.items.find(function (i) { return i.id === s.openId; }) || null;
-      var menu = s.menu;
+      var menu = s.menu, info = this.props.info;
       var menuLabel = '삭제';
       if (menu && menu.kind === 'group') {
         var cnt = s.items.filter(function (i) { return i.g === menu.id; }).length;
@@ -453,7 +498,7 @@
       return html`
         <div class="w">
           <header class="bar" onPointerDown=${function (e) { self.windowDrag('drag', e); }}>
-            <button class="ib" aria-label="분류 추가" onClick=${function () { self.addGroup(); }}>${Icon.plus(14)}</button>
+            ${cur ? null : html`<button class="ib" aria-label="분류 추가" onClick=${function () { self.addGroup(); }}>${Icon.plus(14)}</button>`}
             <span class="spacer"></span>
             <input type="range" class="op" aria-label="투명도" min="30" max="100" step="5" value=${s.op}
               onInput=${function (e) {
@@ -487,10 +532,13 @@
             <div class="menu-layer">
               <button class="menu-back" aria-label="설정 닫기" onClick=${function () { self.setState({ settings: false }); }}></button>
               <div class="menu settings" role="group" aria-label="설정">
+                <div class="settings-row">
                 <span class="settings-label">글자 크기</span>
                 <button class="ib sm" aria-label="글자 작게" disabled=${s.fz <= FZ_MIN} onClick=${function () { self.setState({ fz: clampFz(s.fz - FZ_STEP) }); }}>${Icon.minus}</button>
                 <span class="settings-value" role="status">${s.fz}%</span>
                 <button class="ib sm" aria-label="글자 크게" disabled=${s.fz >= FZ_MAX} onClick=${function () { self.setState({ fz: clampFz(s.fz + FZ_STEP) }); }}>${Icon.plus(14)}</button>
+                </div>
+                ${info && info.version ? html`<div class="settings-note">버전 ${info.version}${info.sha ? ' (' + info.sha + ')' : ''} · ${info.check === 'updated' ? '방금 업데이트됨' : info.check === 'latest' ? '최신' : '업데이트 확인 못함'}</div>` : null}
               </div>
             </div>` : null}
 
@@ -499,14 +547,14 @@
     }
   }
 
-  function start(data) { render(html`<${App} data=${data} />`, document.getElementById('root')); }
+  function start(data, info) { render(html`<${App} data=${data} info=${info} />`, document.getElementById('root')); }
 
   /* 기본 우클릭 메뉴는 쓰지 않는다 (입력칸 제외) */
   document.addEventListener('contextmenu', function (e) { if (!e.target.closest('input, textarea')) e.preventDefault(); });
 
   if (Host.real) {
     var started = false;
-    Host.on(function (m) { if (m && m.type === 'init' && !started) { started = true; start(m.data); } });
+    Host.on(function (m) { if (m && m.type === 'init' && !started) { started = true; start(m.data, { version: m.version, sha: m.sha, check: m.check }); } });
     Host.post({ type: 'ready' });
   } else {
     var saved = null;
