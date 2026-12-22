@@ -33,121 +33,44 @@ if (-not $createdNew) {
     [void]$ShowEvent.Set()
     return
 }
+# 켜는 도중에 실패하면 "실행 중" 표시(뮤텍스)를 지우고 오류를 launch.ps1 로 넘긴다.
+# 남겨 두면 launch.ps1 이 되돌려 실행한 이전 버전이 이미 떠 있는 줄 알고 조용히 끝난다.
+trap {
+    try { $Mutex.Dispose() } catch {}
+    break
+}
 
 $ShaFile = Join-Path $AppDir '.sha'
-$SkipFile = Join-Path $Root 'skip.sha'
-
-function New-WebClient {
-    $wc = New-Object System.Net.WebClient
-    $wc.Encoding = [System.Text.Encoding]::UTF8
-    $wc.Headers['User-Agent'] = 'todo-widget-updater'
-    try {
-        $proxy = [System.Net.WebRequest]::GetSystemWebProxy()
-        $proxy.Credentials = [System.Net.CredentialCache]::DefaultCredentials
-        $wc.Proxy = $proxy
-    } catch {}
-    return $wc
-}
 function Read-FirstLine([string]$path) {
     try { if (Test-Path -LiteralPath $path) { return ([System.IO.File]::ReadAllText($path)).Trim() } } catch {}
     return ''
 }
-function Install-Staged([string]$zip, [string]$sha) {
-    $part = Join-Path $Root 'app.new.part'
-    $new = Join-Path $Root 'app.new'
-    $tmp = Join-Path $env:TEMP ('todo-widget-' + $sha.Substring(0, 8))
-    foreach ($p in @($part, $new, $tmp)) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
-    $top = Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1
-    if (-not $top) { throw 'zip has no folder' }
-    $src = Join-Path $top.FullName 'app'
-    foreach ($need in @('host.ps1', 'web\index.html', 'web\app.js', 'web\app.css', 'lib\Microsoft.Web.WebView2.Core.dll', 'lib\Microsoft.Web.WebView2.WinForms.dll')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $src $need))) { throw ('missing in download: ' + $need) }
-    }
-    Copy-Item -LiteralPath $src -Destination $part -Recurse -Force
-    [System.IO.File]::WriteAllText((Join-Path $part '.sha'), $sha, $Utf8NoBom)
-    Rename-Item -LiteralPath $part -NewName 'app.new'
-    try { Remove-Item -LiteralPath $tmp -Recurse -Force } catch {}
-    try { Remove-Item -LiteralPath $zip -Force } catch {}
-}
 function Restart-ViaLauncher {
+    # 이 프로세스가 끝난 뒤에 launch.ps1 을 부른다. WebView2 DLL 이 잡혀 있는 동안에는 app 폴더를 교체할 수 없다.
     try { $Mutex.ReleaseMutex() } catch {}
     try { $Mutex.Dispose() } catch {}
-    # 다시 뜬 쪽은 방금 받은 버전이므로 켤 때 확인을 건너뛴다 (교체에 실패해도 되풀이하지 않게)
-    $env:TODO_WIDGET_SKIP_STARTUP_UPDATE = '1'
-    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + (Join-Path $Root 'launch.ps1') + '"')) -WindowStyle Hidden
+    $launch = (Join-Path $Root 'launch.ps1') -replace "'", "''"
+    $command = "Wait-Process -Id $PID -Timeout 15 -ErrorAction SilentlyContinue; & '$launch'"
+    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', ('"' + $command + '"')) -WindowStyle Hidden
 }
 
-# ---------- 켤 때 업데이트: 창을 띄우기 전에 최신 커밋을 확인하고, 새 버전이면 받아서 바로 적용한다 ----------
-# 빨라야 하므로 확인 요청은 맨 먼저 보내 두고, 그 사이에 다른 준비(선명도 설정, 창 부품 불러오기)를 한다.
-# 답은 시작 후 2초까지만 기다리고, 받기는 8초까지만 기다린다. 넘기면 지금 버전으로 켜고 뒤에서 다시 시도한다.
-$script:StartupChecked = $false
-$script:CheckResult = 'none'
-$script:CheckTask = $null
-$script:CheckClient = $null
-function Start-StartupCheck {
+# ---------- 업데이트 상태: 설정 창의 작은 글씨로 보인다 ----------
+# checking 확인 중, latest 최신, updated 방금 업데이트됨, staged 받아 둠(다음에 켤 때 적용), skipped 실행에 실패한 버전이라 건너뜀, none 확인 못함
+# "방금 업데이트됨"은 지난번에 제대로 뜬 버전과 지금 버전이 다를 때만 쓴다. 교체에 실패했으면 버전이 그대로이므로 나오지 않는다.
+$LastShaFile = Join-Path $env:LOCALAPPDATA 'TodoWidget\last.sha'
+$script:CheckResult = 'checking'
+$script:JustUpdated = $false
+$shaNow = Read-FirstLine $ShaFile
+$shaBefore = Read-FirstLine $LastShaFile
+if ($shaNow -and $shaBefore -and $shaNow -ne $shaBefore) { $script:JustUpdated = $true; $script:CheckResult = 'updated' }
+function Save-LastSha {
+    $sha = Read-FirstLine $ShaFile
+    if (-not $sha) { return }
     try {
-        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
-        $script:CheckClient = New-WebClient
-        $script:CheckTask = $script:CheckClient.DownloadStringTaskAsync((New-Object System.Uri(('https://github.com/{0}/commits/{1}.atom' -f $Repo, $Branch))))
-    } catch {
-        Write-Log ('startup check could not start: ' + $_.Exception.Message)
-    }
-}
-function Update-AtStartup {
-    $watch = $script:Watch
-    $sha = ''
-    try {
-        if ($script:CheckTask) {
-            $left = [int][Math]::Max(200, 2000 - $watch.ElapsedMilliseconds)
-            if ($script:CheckTask.Wait($left)) {
-                $m = [regex]::Match([string]$script:CheckTask.Result, 'Commit/([0-9a-f]{40})')
-                if ($m.Success) { $sha = $m.Groups[1].Value }
-            } else {
-                try { $script:CheckClient.CancelAsync() } catch {}
-            }
-        }
-    } catch {
-        Write-Log ('startup check failed: ' + $_.Exception.Message)
-    }
-    if (-not $sha) { Write-Log ('startup check: no answer after ' + $watch.ElapsedMilliseconds + ' ms'); return $false }
-    $script:StartupChecked = $true
-    $script:CheckResult = 'latest'
-    $local = Read-FirstLine $ShaFile
-    if (-not $local) {
-        # 처음 설치한 폴더는 방금 받은 것이므로 지금의 최신으로 본다
-        try { [System.IO.File]::WriteAllText($ShaFile, $sha, $Utf8NoBom) } catch {}
-        return $false
-    }
-    if ($local -eq $sha) { Write-Log ('startup check: up to date, ' + $watch.ElapsedMilliseconds + ' ms'); return $false }
-    if ((Read-FirstLine $SkipFile) -eq $sha) { return $false }
-    $script:CheckResult = 'none'
-    try {
-        $zip = Join-Path $env:TEMP ('todo-widget-' + $sha.Substring(0, 8) + '.zip')
-        $wc2 = New-WebClient
-        $task2 = $wc2.DownloadFileTaskAsync((New-Object System.Uri(('https://github.com/{0}/archive/{1}.zip' -f $Repo, $sha))), $zip)
-        if (-not $task2.Wait(8000)) {
-            try { $wc2.CancelAsync() } catch {}
-            $script:StartupChecked = $false
-            Write-Log 'startup update: download too slow, will retry in the background'
-            return $false
-        }
-        Install-Staged $zip $sha
-        Write-Log ('startup update: staged ' + $sha + ' in ' + $watch.ElapsedMilliseconds + ' ms')
-        return $true
-    } catch {
-        $script:StartupChecked = $false
-        Write-Log ('startup update failed: ' + $_.Exception.Message)
-        return $false
-    }
-}
-if (-not $env:TODO_WIDGET_SKIP_STARTUP_UPDATE) {
-    Start-StartupCheck
-} else {
-    # 방금 새 버전으로 바꾸고 다시 뜬 경우
-    $script:StartupChecked = $true
-    $script:CheckResult = 'updated'
+        $dir = Split-Path -Parent $LastShaFile
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        [System.IO.File]::WriteAllText($LastShaFile, $sha, $Utf8NoBom)
+    } catch { Write-Log ('last version could not be saved: ' + $_.Exception.Message) }
 }
 
 # ---------- 선택 기능: 선명한 글자(DPI)와 둥근 모서리. 막혀 있으면 건너뛴다 ----------
@@ -198,15 +121,6 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
-# 여기까지 오는 동안 업데이트 확인 답이 왔을 것이다. 새 버전이면 받아서 교체하고 다시 띄운다.
-# 이 아래에서 WebView2 DLL 을 불러오면 app 폴더를 바꿀 수 없으므로, 반드시 그 전에 끝낸다.
-if (-not $env:TODO_WIDGET_SKIP_STARTUP_UPDATE) {
-    if (Update-AtStartup) {
-        Restart-ViaLauncher
-        return
-    }
-}
-
 # ---------- WebView2 ----------
 $Lib = Join-Path $AppDir 'lib'
 $arch = 'win-x86'
@@ -256,7 +170,8 @@ $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
 $form.MinimumSize = New-Object System.Drawing.Size([int](220 * $Scale), [int](160 * $Scale))
 $form.BackColor = Get-BackColor
 $form.TopMost = $script:Pinned
-$form.Opacity = 0
+# 켤 때는 흐려짐 없이 빈 창부터 바로 보인다. 내용은 WebView2 가 준비되면 채워진다.
+$form.Opacity = $script:Op
 
 function Test-OnScreen([System.Drawing.Rectangle]$r) {
     foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
@@ -470,24 +385,37 @@ function Start-Drag([string]$kind) {
 
 # ---------- 화면에서 온 메시지 ----------
 $script:PageReady = $false
+# 걸린 시간 두 가지: host.ps1 이 시작한 뒤, 그리고 PowerShell 이 켜진 뒤(launch.ps1 까지 포함)
+function Get-StartTimes {
+    $text = [string]$script:Watch.ElapsedMilliseconds + ' ms after start'
+    try {
+        $total = [int]((Get-Date) - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalMilliseconds
+        $text += ', ' + $total + ' ms after powershell'
+    } catch {}
+    return $text
+}
 $script:Version = ''
 try {
     $v = [string](([System.IO.File]::ReadAllText((Join-Path $AppDir 'version.json')) | ConvertFrom-Json).version)
     $script:Version = ($v -replace '[^0-9A-Za-z\.\-]', '')
 } catch {}
+function Get-ShortSha {
+    $sha = Read-FirstLine $ShaFile
+    if ($sha.Length -gt 7) { return $sha.Substring(0, 7) }
+    return $sha
+}
 function Receive-Message([string]$json) {
     try { $m = $json | ConvertFrom-Json } catch { return }
     switch ([string]$m.type) {
         'ready' {
             $data = 'null'
             if ($script:DataText) { $data = $script:DataText }
-            $shaShort = Read-FirstLine $ShaFile
-            if ($shaShort.Length -gt 7) { $shaShort = $shaShort.Substring(0, 7) }
+            $shaShort = Get-ShortSha
             Send-ToPage ('{"type":"init","data":' + $data + ',"version":"' + $script:Version + '","sha":"' + $shaShort + '","check":"' + $script:CheckResult + '"}')
             if (-not $script:PageReady) {
                 $script:PageReady = $true
-                Show-Window
-                Write-Log ('window shown ' + $script:Watch.ElapsedMilliseconds + ' ms after start')
+                Write-Log ('page ready ' + (Get-StartTimes))
+                Save-LastSha
             }
         }
         'save' { Save-Data ([string]$m.json) }
@@ -524,8 +452,9 @@ $wv.add_CoreWebView2InitializationCompleted({
     try { $core.Settings.IsStatusBarEnabled = $false } catch {}
     try { $core.Settings.AreBrowserAcceleratorKeysEnabled = $false } catch {}
     try { if (-not $env:TODO_WIDGET_DEBUG) { $core.Settings.AreDevToolsEnabled = $false } } catch {}
+    # 창이 이미 보이고 있으므로, 저장된 내용을 받기 전에도 테마에 맞는 바탕이 나오게 테마를 주소에 붙인다
     $index = Join-Path $AppDir 'web\index.html'
-    $core.Navigate((New-Object System.Uri($index)).AbsoluteUri)
+    $core.Navigate((New-Object System.Uri($index)).AbsoluteUri + '#' + $script:Theme)
 })
 $wv.add_WebMessageReceived({
     param($s, $e)
@@ -611,107 +540,185 @@ $tray.add_MouseClick({
 
 $form.add_FormClosing({
     param($s, $e)
+    # Windows 가 끝나는 중이면 막지 않는다. 여기서 취소하면 PC 종료까지 멈춘다.
+    if ($e.CloseReason -eq [System.Windows.Forms.CloseReason]::WindowsShutDown) { Save-Bounds; return }
     if (-not $script:Quitting) { $e.Cancel = $true; Hide-Window }
 })
 
-# ---------- 켜져 있는 동안의 업데이트: 6시간마다 확인하고, 달라졌으면 app.new 로 받아 둔다 ----------
+# ---------- 업데이트: 창이 뜬 뒤에 확인하고, 달라졌으면 app.new 로 받아 둔다 ----------
 # 쓰는 중에는 바꾸지 않는다. 교체는 다음 실행 때 launch.ps1 이 한다. app.new 는 완성된 뒤에만 그 이름을 갖는다.
-$script:Updating = $false
-$script:UpdateManual = $false
-
-function Complete-Update([string]$message, [bool]$staged) {
-    $script:Updating = $false
-    if ($message) { Write-Log ('update: ' + $message) }
-    if ($staged) {
-        $miRestart.Visible = $true
-        try { $tray.ShowBalloonTip(5000, 'To-do', '새 버전을 받았습니다. 다음 실행 때 적용됩니다.', [System.Windows.Forms.ToolTipIcon]::Info) } catch {}
-    } elseif ($script:UpdateManual -and $message) {
-        try { $tray.ShowBalloonTip(4000, 'To-do', $message, [System.Windows.Forms.ToolTipIcon]::Info) } catch {}
-    }
-}
-function Receive-RemoteSha([string]$sha) {
-    $local = Read-FirstLine $ShaFile
-    if (-not $local) {
-        # 처음 설치한 폴더는 방금 받은 것이므로 지금의 최신으로 본다
-        try { [System.IO.File]::WriteAllText($ShaFile, $sha, $Utf8NoBom) } catch {}
-        Complete-Update '최신 버전입니다.' $false
-        return
-    }
-    if ($local -eq $sha) { Complete-Update '최신 버전입니다.' $false; return }
-    if ((Read-FirstLine $SkipFile) -eq $sha) { Complete-Update '이 버전은 실행에 실패해 건너뜁니다.' $false; return }
-    if (Test-Path -LiteralPath (Join-Path $Root 'app.new\.sha')) {
-        if ((Read-FirstLine (Join-Path $Root 'app.new\.sha')) -eq $sha) { Complete-Update '' $true; return }
-    }
-    # 받기가 끝났을 때 불리는 블록은 이 함수가 끝난 뒤에 실행되므로 값은 스크립트 변수에 둔다
-    $script:UpSha = $sha
-    $script:UpZip = Join-Path $env:TEMP ('todo-widget-' + $sha.Substring(0, 8) + '.zip')
-    $wc = New-WebClient
-    $wc.add_DownloadFileCompleted({
-        param($s, $e)
+# 확인부터 압축 풀기까지 모두 별도 runspace(다른 스레드)에서 한다. 인터넷이 느리거나 끊겨 있으면
+# 주소와 프록시를 찾는 동안 부른 쪽이 멈추므로, 창을 그리는 스레드에서 하면 안 된다.
+# 이 블록은 따로 돌기 때문에 바깥의 함수와 변수를 쓸 수 없다. 필요한 값은 param 으로 받고, 결과 하나만 돌려준다.
+$UpdateWorker = {
+    param([string]$Root, [string]$AppDir, [string]$Repo, [string]$Branch)
+    $ErrorActionPreference = 'Stop'
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    function New-WebClient {
+        $wc = New-Object System.Net.WebClient
+        $wc.Encoding = [System.Text.Encoding]::UTF8
+        $wc.Headers['User-Agent'] = 'todo-widget-updater'
         try {
-            if ($e.Error) { throw $e.Error }
-            Install-Staged $script:UpZip $script:UpSha
-            Complete-Update ('staged ' + $script:UpSha) $true
-        } catch {
-            Complete-Update ('받기 실패: ' + $_.Exception.Message) $false
+            $proxy = [System.Net.WebRequest]::GetSystemWebProxy()
+            $proxy.Credentials = [System.Net.CredentialCache]::DefaultCredentials
+            $wc.Proxy = $proxy
+        } catch {}
+        return $wc
+    }
+    function Read-Sha([string]$path) {
+        try { if (Test-Path -LiteralPath $path) { return ([System.IO.File]::ReadAllText($path)).Trim() } } catch {}
+        return ''
+    }
+    function Install-Staged([string]$zip, [string]$sha) {
+        $part = Join-Path $Root 'app.new.part'
+        $new = Join-Path $Root 'app.new'
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('todo-widget-' + $sha.Substring(0, 8))
+        foreach ($p in @($part, $new, $tmp)) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
+        $top = Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1
+        if (-not $top) { throw 'zip has no folder' }
+        $src = Join-Path $top.FullName 'app'
+        foreach ($need in @('host.ps1', 'web\index.html', 'web\app.js', 'web\app.css', 'lib\Microsoft.Web.WebView2.Core.dll', 'lib\Microsoft.Web.WebView2.WinForms.dll')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $src $need))) { throw ('missing in download: ' + $need) }
         }
-    })
-    $wc.DownloadFileAsync((New-Object System.Uri(('https://github.com/{0}/archive/{1}.zip' -f $Repo, $sha))), $script:UpZip)
-}
-function Start-UpdateCheck([bool]$manual) {
-    if ($script:Updating) { return }
-    $script:Updating = $true
-    $script:UpdateManual = $manual
+        Copy-Item -LiteralPath $src -Destination $part -Recurse -Force
+        [System.IO.File]::WriteAllText((Join-Path $part '.sha'), $sha, $utf8)
+        Rename-Item -LiteralPath $part -NewName 'app.new'
+        try { Remove-Item -LiteralPath $tmp -Recurse -Force } catch {}
+        try { Remove-Item -LiteralPath $zip -Force } catch {}
+    }
+    $step = 'check'
     try {
         [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
-        $wc = New-WebClient
-        $wc.add_DownloadStringCompleted({
-            param($s, $e)
-            try {
-                if ($e.Error) { throw $e.Error }
-                $m = [regex]::Match([string]$e.Result, 'Commit/([0-9a-f]{40})')
-                if (-not $m.Success) { throw 'commit id not found' }
-                Receive-RemoteSha $m.Groups[1].Value
-            } catch {
-                Complete-Update ('확인 실패: ' + $_.Exception.Message) $false
-            }
-        })
-        $wc.DownloadStringAsync((New-Object System.Uri(('https://github.com/{0}/commits/{1}.atom' -f $Repo, $Branch))))
+        $feed = (New-WebClient).DownloadString(('https://github.com/{0}/commits/{1}.atom' -f $Repo, $Branch))
+        $m = [regex]::Match($feed, 'Commit/([0-9a-f]{40})')
+        if (-not $m.Success) { throw 'commit id not found' }
+        $sha = $m.Groups[1].Value
+        $shaFile = Join-Path $AppDir '.sha'
+        $local = Read-Sha $shaFile
+        if (-not $local) {
+            # 처음 설치한 폴더는 방금 받은 것이므로 지금의 최신으로 본다
+            try { [System.IO.File]::WriteAllText($shaFile, $sha, $utf8) } catch {}
+            return @{ state = 'latest'; sha = $sha }
+        }
+        if ($local -eq $sha) { return @{ state = 'latest'; sha = $sha } }
+        if ((Read-Sha (Join-Path $Root 'skip.sha')) -eq $sha) { return @{ state = 'skipped'; sha = $sha } }
+        if ((Read-Sha (Join-Path $Root 'app.new\.sha')) -eq $sha) { return @{ state = 'staged'; sha = $sha } }
+        $step = 'download'
+        $zip = Join-Path ([System.IO.Path]::GetTempPath()) ('todo-widget-' + $sha.Substring(0, 8) + '.zip')
+        (New-WebClient).DownloadFile(('https://github.com/{0}/archive/{1}.zip' -f $Repo, $sha), $zip)
+        Install-Staged $zip $sha
+        return @{ state = 'staged'; sha = $sha }
     } catch {
-        Complete-Update ('확인 실패: ' + $_.Exception.Message) $false
+        return @{ state = 'failed'; step = $step; error = $_.Exception.Message }
     }
 }
+
+$UpdateFirst = 3000                    # 창이 뜬 뒤 첫 확인까지. WebView2 가 뜨는 동안에는 방해하지 않는다
+$UpdateRetry = 10 * 60 * 1000          # 확인하지 못했을 때 (예: PC 를 막 켜서 아직 인터넷이 안 됨)
+$UpdateEvery = 6 * 60 * 60 * 1000
+$script:Worker = $null
+$script:WorkerWait = $null
+$script:UpdateManual = $false
+$script:UpdateError = ''
+
+function Start-UpdateCheck([bool]$manual) {
+    if ($manual) { $script:UpdateManual = $true }
+    if ($script:Worker) { return }
+    try {
+        $script:Worker = [PowerShell]::Create()
+        [void]$script:Worker.AddScript($UpdateWorker.ToString()).AddParameter('Root', $Root).AddParameter('AppDir', $AppDir).AddParameter('Repo', $Repo).AddParameter('Branch', $Branch)
+        $script:WorkerWait = $script:Worker.BeginInvoke()
+    } catch {
+        $script:Worker = $null
+        Complete-Update @{ state = 'failed'; step = 'check'; error = $_.Exception.Message }
+    }
+}
+# 확인 작업이 끝났는지 pollTimer 가 0.5초마다 살피다가, 끝났으면 결과를 받아 화면에 알린다
+function Receive-UpdateResult {
+    if (-not $script:Worker -or -not $script:WorkerWait.IsCompleted) { return }
+    $result = $null
+    try { foreach ($o in $script:Worker.EndInvoke($script:WorkerWait)) { $result = $o } }
+    catch { $result = @{ state = 'failed'; step = 'check'; error = $_.Exception.Message } }
+    try { $script:Worker.Dispose() } catch {}
+    $script:Worker = $null
+    if (-not $result) { $result = @{ state = 'failed'; step = 'check'; error = 'no result' } }
+    Complete-Update $result
+}
+function Complete-Update($result) {
+    $manual = $script:UpdateManual
+    $script:UpdateManual = $false
+    $say = ''
+    $updateTimer.Interval = $UpdateEvery
+    if ($result.state -eq 'staged') {
+        $script:CheckResult = 'staged'
+        # 알림은 처음 받았을 때 한 번만 띄운다. 직접 확인을 눌렀으면 다시 알려 준다
+        if ($manual -or -not $script:Staged) { $say = '새 버전을 받았습니다. 다음 실행 때 적용됩니다.' }
+        if (-not $script:Staged) { Write-Log ('update: staged ' + $result.sha) }
+        $script:Staged = $true
+        $miRestart.Visible = $true
+    } elseif ($result.state -eq 'failed') {
+        $updateTimer.Interval = $UpdateRetry
+        if ($script:CheckResult -eq 'checking') { $script:CheckResult = 'none' }
+        $what = '확인 실패: '
+        if ($result.step -eq 'download') { $what = '받기 실패: ' }
+        # 인터넷이 끊긴 동안 같은 오류로 기록이 불어나지 않게 달라졌을 때만 적는다
+        if ($result.error -ne $script:UpdateError) { Write-Log ('update: ' + $what + $result.error) }
+        $script:UpdateError = [string]$result.error
+        if ($manual) { $say = $what + $result.error }
+    } else {
+        $script:UpdateError = ''
+        if ($result.state -eq 'skipped') {
+            $script:CheckResult = 'skipped'
+            Write-Log ('update: skipped ' + $result.sha)
+            if ($manual) { $say = '새 버전이 실행에 실패한 적이 있어 건너뜁니다.' }
+        } else {
+            $script:CheckResult = 'latest'
+            if ($script:JustUpdated) { $script:CheckResult = 'updated' }
+            if ($manual) { $say = '최신 버전입니다.' }
+        }
+    }
+    Send-ToPage ('{"type":"check","value":"' + $script:CheckResult + '","sha":"' + (Get-ShortSha) + '"}')
+    if ($say) { try { $tray.ShowBalloonTip(5000, 'To-do', $say, [System.Windows.Forms.ToolTipIcon]::Info) } catch {} }
+}
+$script:Staged = $false
 $miUpdate.add_Click({ Start-UpdateCheck $true })
 $miRestart.add_Click({
     try { Restart-ViaLauncher } catch { Write-Log ('restart failed: ' + $_.Exception.Message) }
     Exit-App
 })
-
-# 켤 때 확인을 마쳤으면 6시간 뒤부터, 못 마쳤으면 5초 뒤에 한 번 더 확인한다
 $updateTimer = New-Object System.Windows.Forms.Timer
-$updateTimer.Interval = 6 * 60 * 60 * 1000
-if (-not $script:StartupChecked) { $updateTimer.Interval = 5000 }
+$updateTimer.Interval = $UpdateFirst
 $updateTimer.add_Tick({
-    $updateTimer.Interval = 6 * 60 * 60 * 1000
+    $updateTimer.Interval = $UpdateEvery
     Start-UpdateCheck $false
 })
 
-# 다른 실행이 "창을 보여 달라"고 신호를 보냈는지 살핀다. 화면이 끝내 안 뜨면 3초 뒤에라도 창을 보인다.
-$script:Ticks = 0
+# 다른 실행이 "창을 보여 달라"고 신호를 보냈는지, 업데이트 확인이 끝났는지 살핀다
+$script:SlowLogged = $false
 $pollTimer = New-Object System.Windows.Forms.Timer
 $pollTimer.Interval = 500
 $pollTimer.add_Tick({
-    $script:Ticks++
     if ($ShowEvent.WaitOne(0)) { Show-Window }
+    Receive-UpdateResult
     # 마지막 위치와 크기를 기억한다: 무엇으로 움직였든 달라졌으면 적어 둔다
     if ($form.Visible -and -not $script:DragKind -and $form.Bounds.ToString() -ne $script:SavedBounds) { Save-Bounds }
-    if (-not $script:PageReady -and $script:Ticks -eq 6) { $script:PageReady = $true; Show-Window }
+    # 화면이 끝내 준비되지 않는 경우도 기록에 남긴다
+    if (-not $script:PageReady -and -not $script:SlowLogged -and $script:Watch.ElapsedMilliseconds -gt 15000) {
+        $script:SlowLogged = $true
+        Write-Log ('page still not ready ' + (Get-StartTimes))
+    }
 })
 
 $form.add_Shown({
     if ($script:HasNative) {
         try { $round = 2; [void][TodoWidget.Native]::DwmSetWindowAttribute($form.Handle, 33, [ref]$round, 4) } catch {}
     }
+    # 빈 창을 먼저 화면에 그려 놓고 WebView2 를 시작한다
+    $form.Activate()
+    $form.Refresh()
+    Write-Log ('window shown ' + (Get-StartTimes))
     [void]$wv.EnsureCoreWebView2Async($null)
     $pollTimer.Start()
     $updateTimer.Start()

@@ -57,6 +57,8 @@
     var a = at.slice(0, 10).split('-').map(Number);
     return { date: at.slice(0, 10), time: at.slice(11, 16), dow: DOW[new Date(a[0], a[1] - 1, a[2]).getDay()], text: text, group: group || '' };
   }
+  /* 업데이트 상태(호스트의 CheckResult) -> 설정 창의 작은 글씨 */
+  var CHECK = { checking: '확인 중', latest: '최신', updated: '방금 업데이트됨', staged: '다음에 켤 때 업데이트', skipped: '새 버전 건너뜀', none: '업데이트 확인 못함' };
   function isEnter(e) { return e.key === 'Enter' && !e.isComposing && e.keyCode !== 229; }
 
   var DEFAULTS = {
@@ -108,7 +110,10 @@
         groups: d.groups, items: d.items, closed: d.closed, op: d.op, pinned: d.pinned !== false, theme: d.theme, accent: d.accent, fz: d.fz, settings: false,
         openId: null, target: null, draft: '', subDraft: '', dueText: '', subAdding: false, menu: null, edit: null,
         /* 진행 중인 애니메이션 단계. 1 줄 긋고 대기, 2 접히는 중(완료), 3 줄 걷고 대기, 5 접히는 중(해제), 4 자리 벌어지며 등장, 6 완료 취소 */
-        leaving: {}, gLeaving: {}, closing: false, returned: false, opening: false, day: dayKey()
+        leaving: {}, gLeaving: {}, closing: false, returned: false, opening: false, day: dayKey(),
+        /* 완료 분류의 줄은 펼쳤을 때만 만든다. 완료한 것은 계속 쌓여서, 접혀 있어도 다 만들면 켜질 때 느려진다 */
+        doneRows: !d.closed[DONE],
+        check: (props.info && props.info.check) || '', sha: (props.info && props.info.sha) || ''
       };
       this.lastRefs = this.refs();
     }
@@ -119,6 +124,7 @@
       Host.on(function (m) {
         if (!m || !m.type) return;
         if (m.type === 'theme') self.setState({ theme: m.value === 'dark' ? 'dark' : 'light' });
+        else if (m.type === 'check') self.setState({ check: m.value, sha: m.sha || '' });   /* 업데이트 확인은 화면이 뜬 뒤에 끝난다 */
       });
       /* 자정이 지나면 D-day 를 다시 계산한다 */
       this.tm.day = setInterval(function () { var k = dayKey(); if (k !== self.state.day) self.setState({ day: k }); }, 60000);
@@ -452,7 +458,12 @@
     }
     toggleGroup(id, closed) {
       var c = Object.assign({}, this.state.closed); c[id] = closed;
-      this.setState({ closed: c });
+      if (id !== DONE) { this.setState({ closed: c }); return; }
+      /* 접을 때는 접히는 동작이 끝난 뒤에 줄을 치운다 */
+      var self = this;
+      clearTimeout(this.tm.doneRows);
+      if (closed) { this.setState({ closed: c }); this.tm.doneRows = setTimeout(function () { self.setState({ doneRows: false }); }, ms(SLOW)); }
+      else this.setState({ closed: c, doneRows: true });
     }
     vanishGroup(id) {
       var self = this, g = Object.assign({}, this.state.gLeaving); g[id] = true;
@@ -710,7 +721,7 @@ ${editing ? this.editInput(i.text) : html`              <button class="row-btn" 
               ${s.groups.map(function (g) {
                 return self.renderGroup(g, s.items.filter(function (i) { return i.g === g.id && !i.done; }), false);
               })}
-              ${this.renderGroup({ id: DONE, name: '완료' }, s.items.filter(function (i) { return i.done; }), true)}
+              ${this.renderGroup({ id: DONE, name: '완료' }, s.doneRows ? s.items.filter(function (i) { return i.done; }) : [], true)}
             </div>`}
 
           ${menu ? html`
@@ -739,7 +750,7 @@ ${menu.kind === 'group' ? null : html`
                 <span class="settings-value" role="status">${s.fz}%</span>
                 <button class="ib sm" aria-label="글자 크게" disabled=${s.fz >= FZ_MAX} onClick=${function () { self.setState({ fz: clampFz(s.fz + FZ_STEP) }); }}>${Icon.plus(14)}</button>
                 </div>
-                ${info && info.version ? html`<div class="settings-note">버전 ${info.version}${info.sha ? ' (' + info.sha + ')' : ''} · ${info.check === 'updated' ? '방금 업데이트됨' : info.check === 'latest' ? '최신' : '업데이트 확인 못함'}</div>` : null}
+                ${info && info.version ? html`<div class="settings-note">버전 ${info.version}${s.sha ? ' (' + s.sha + ')' : ''} · ${CHECK[s.check] || CHECK.none}</div>` : null}
               </div>
             </div>` : null}
 

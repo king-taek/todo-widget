@@ -38,7 +38,15 @@ if (Test-Path -LiteralPath $New) {
 }
 
 # 2) 인터넷에서 받은 파일 표시를 지운다. 남아 있으면 Windows 가 DLL 을 불러오지 않는다.
-try { Get-ChildItem -LiteralPath $Root -Recurse -File | Unblock-File } catch {}
+# 표시는 zip 을 풀 때 모든 파일에 한꺼번에 붙으므로 DLL 만 살펴보고, 있을 때만 전부 지운다. 보통 처음 한 번이다.
+$blocked = $true
+try {
+    $blocked = $false
+    foreach ($dll in (Get-ChildItem -LiteralPath (Join-Path $App 'lib') -Filter '*.dll' -File)) {
+        if (Get-Item -LiteralPath $dll.FullName -Stream 'Zone.Identifier' -ErrorAction SilentlyContinue) { $blocked = $true }
+    }
+} catch { $blocked = $true }
+if ($blocked) { try { Get-ChildItem -LiteralPath $Root -Recurse -File | Unblock-File } catch {} }
 
 # 3) 실행
 function Start-Host { & (Join-Path $App 'host.ps1') -Root $Root }
