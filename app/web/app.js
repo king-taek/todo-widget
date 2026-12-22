@@ -535,7 +535,7 @@
               <input type="checkbox" aria-label="완료" checked=${struck} onChange=${toggle} />
 ${editing ? this.editInput(i.text) : html`              <button class="row-btn" onClick=${function () { self.openDetail(i); }}>
                 <span class=${'row-text' + (struck ? ' is-struck' : '')}><span>${i.text}</span></span>
-                ${dd && !i.done ? html`<span class=${'due' + (dd.n < 0 ? ' is-late' : '') + (struck ? ' is-hidden' : '')}>${dd.label}</span>` : null}
+                ${dd && !i.done ? html`<span class=${'due' + (dd.n < 0 ? ' is-late' : dd.n === 0 ? ' is-today' : '') + (struck ? ' is-hidden' : '')}>${dd.label}</span>` : null}
                 ${i.subs.length ? html`<span class="subcount">${doneSubs}/${i.subs.length}</span>` : null}
               </button>`}
             </div>
@@ -604,7 +604,7 @@ ${editing ? this.editInput(i.text) : html`              <button class="row-btn" 
       var self = this, s = this.state;
       var group = s.groups.find(function (g) { return g.id === cur.g; });
       var bad = s.dueText.length === 4 && !cur.due;
-      var hint = !s.dueText ? '' : s.dueText.length < 4 ? '월일 4자리 (예: 0105)' : cur.due ? cur.due + '  ' + dday(cur.due).label : '없는 날짜입니다';
+      var hint = !s.dueText ? '' : s.dueText.length < 4 ? '월일 4자리 (예: 0105)' : cur.due ? Number(cur.due.slice(5, 7)) + '월 ' + Number(cur.due.slice(8)) + '일 (' + '일월화수목금토'.charAt(new Date(cur.due + 'T00:00').getDay()) + '), ' + dday(cur.due).label : '없는 날짜입니다';
       function addSub(v) { return cur.subs.concat([{ id: 's' + (++self.n), text: v, done: false }]); }
       return html`
         <div class=${'detail' + (s.closing ? ' is-out' : '')}>
